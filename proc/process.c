@@ -191,6 +191,7 @@ int proc_start(startFn_t start, void *arg, const char *path)
 
 #ifdef NOMMU
 	process->entries = NULL;
+	hal_memset(process->reloc, 0, sizeof(process->reloc));
 #endif
 
 	process->path = NULL;
@@ -852,7 +853,7 @@ struct _reloc {
 };
 
 
-static int process_relocate(struct _reloc *reloc, size_t relocsz, char **addr)
+static int process_relocate(reloc_t *reloc, size_t relocsz, char **addr)
 {
 	size_t i;
 
@@ -886,7 +887,7 @@ static int process_load(process_t *process, vm_object_t *o, off_t base, size_t s
 	void *relptr;
 	char *snameTab;
 	ptr_t *got;
-	struct _reloc reloc[8];
+	struct _reloc reloc[PROCESS_RELOC_MAX];
 	size_t stacksz = SIZE_USTACK;
 	process_tlsInfo_t tlsNew;
 
@@ -901,7 +902,7 @@ static int process_load(process_t *process, vm_object_t *o, off_t base, size_t s
 		return err;
 	}
 
-	hal_memset(reloc, 0, sizeof(reloc));
+	hal_memset(process->reloc, 0, sizeof(process->reloc));
 	hal_memset(&tlsNew, 0, sizeof(tlsNew));
 	phdr = (void *)ehdr + ehdr->e_phoff;
 
@@ -970,7 +971,7 @@ static int process_load(process_t *process, vm_object_t *o, off_t base, size_t s
 			hal_memset((char *)paddr + reloffs + phdrCurr->p_filesz, 0, round_page(phdrCurr->p_memsz + reloffs) - phdrCurr->p_filesz - reloffs);
 		}
 
-		if (relocsz >= (sizeof(reloc) / sizeof(reloc[0]))) {
+		if (relocsz >= PROCESS_RELOC_MAX) {
 			return -ENOMEM;
 		}
 
@@ -979,6 +980,10 @@ static int process_load(process_t *process, vm_object_t *o, off_t base, size_t s
 		reloc[relocsz].size = phdrCurr->p_memsz;
 		reloc[relocsz].misalign = phdrCurr->p_offset & (phdrCurr->p_align - 1U);
 		++relocsz;
+	}
+
+	for (i = 0U; i < relocsz; i++) {
+		process->reloc[i] = reloc[i].pbase;
 	}
 
 	shdr = (void *)((char *)ehdr + ehdr->e_shoff);
@@ -1558,6 +1563,9 @@ static void process_vforkThread(void *arg)
 
 	hal_memcpy(&current->process->tlsTemplate, &parent->process->tlsTemplate, sizeof(current->process->tlsTemplate));
 	hal_memcpy(&current->tls, &parent->tls, sizeof(hal_tls_t));
+#ifdef NOMMU
+	hal_memcpy(current->process->reloc, parent->process->reloc, sizeof(current->process->reloc));
+#endif
 
 	ret = proc_resourcesCopy(parent->process);
 	if (ret < 0) {

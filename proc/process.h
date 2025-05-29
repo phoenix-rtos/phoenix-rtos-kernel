@@ -34,6 +34,8 @@
 typedef void (*sigtrampolineFn_t)(void);
 
 
+#define PROCESS_RELOC_MAX 8U
+
 typedef struct _process_t {
 	lock_t lock;
 
@@ -46,6 +48,10 @@ typedef struct _process_t {
 	char **argv;
 	char **envp;
 	idnode_t idlinkage;
+
+#ifdef NOMMU
+	void *reloc[PROCESS_RELOC_MAX];
+#endif
 
 	vm_map_t map;
 	map_entry_t *entries;
