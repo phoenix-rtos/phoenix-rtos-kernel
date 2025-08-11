@@ -17,6 +17,7 @@
 #include "include/errno.h"
 #include "include/signal.h"
 #include "include/syscalls.h"
+#include "coredump/coredump.h"
 #include "vm/vm.h"
 #include "lib/lib.h"
 #include "posix/posix.h"
@@ -84,19 +85,41 @@ process_t *proc_find(int pid)
 }
 
 
-static void process_destroy(process_t *p)
+/* Note: cleanup can be called twice for coredumped process. */
+static void process_cleanup(process_t *p)
 {
-	thread_t *ghost;
-	vm_map_t *mapp = p->mapp, *imapp = p->imapp;
-
-	trace_eventProcessKill(p);
+	coredump_processDetach(p);
 
 	if (p->posix != 0U) {
 		posix_died(process_getPid(p), p->exit, p->userTime, p->sysTime);
+		p->posix = 0; /* avoid multiple posix_died calls */
+	}
+	proc_resourcesDestroy(p);
+	proc_portsDestroy(p);
+}
+
+
+static void process_destroy(process_t *p)
+{
+	thread_t *ghost;
+	vm_map_t *mapp, *imapp;
+
+	trace_eventProcessKill(p);
+
+	/* vfork cleanup deferred from thread_destroy() while the process was kept for coredump */
+	ghost = p->ghosts;
+	if (ghost != NULL) {
+		do {
+			if (ghost->execdata != NULL) {
+				ghost->kstack = ghost->execkstack;
+				proc_vforkedDied(ghost, FORKED);
+			}
+			ghost = ghost->procnext;
+		} while (ghost != p->ghosts);
 	}
 
-	/* Destroy resources (especially rtInth) before changing map to prevent race */
-	proc_resourcesDestroy(p);
+	mapp = p->mapp;
+	imapp = p->imapp;
 
 	proc_changeMap(p, NULL, NULL, NULL);
 
@@ -108,11 +131,13 @@ static void process_destroy(process_t *p)
 		vm_mapDestroy(p, imapp);
 	}
 
-	proc_portsDestroy(p);
 	(void)proc_lockDone(&p->lock);
 
 	while ((ghost = p->ghosts) != NULL) {
 		LIST_REMOVE_EX(&p->ghosts, ghost, procnext, procprev);
+		if (ghost->kstack != NULL) {
+			vm_kfree(ghost->kstack);
+		}
 		vm_kfree(ghost);
 	}
 
@@ -124,11 +149,48 @@ static void process_destroy(process_t *p)
 }
 
 
+static void process_crashedGhostsReap(process_t *p)
+{
+	thread_t *ghost = p->ghosts;
+	thread_t *last, *next;
+	int done;
+
+	if (ghost == NULL) {
+		return;
+	}
+
+	last = ghost->procprev;
+	do {
+		next = ghost->procnext;
+		done = (ghost == last) ? 1 : 0;
+		/* Free ghosts of threads that ended before the crash */
+		if (ghost->kstack == NULL) {
+			LIST_REMOVE_EX(&p->ghosts, ghost, procnext, procprev);
+			vm_kfree(ghost);
+		}
+		ghost = next;
+	} while (done == 0);
+}
+
+
 int proc_put(process_t *p)
 {
 	int remaining;
 
 	(void)proc_lockSet(&process_common.lock);
+	if ((p->refs == 1) && (coredump_isPending(p) != 0)) {
+		(void)proc_lockClear(&process_common.lock);
+
+		/* No threads left - release everything but memory before waiting for the dump */
+		process_cleanup(p);
+		process_crashedGhostsReap(p);
+
+		if (coredump_enqueue(p) == EOK) {
+			return 1;
+		}
+
+		(void)proc_lockSet(&process_common.lock);
+	}
 	remaining = --p->refs;
 	LIB_ASSERT(remaining >= 0, "pid: %d, refcnt became negative", process_getPid(p));
 	if (remaining <= 0) {
@@ -137,6 +199,7 @@ int proc_put(process_t *p)
 	(void)proc_lockClear(&process_common.lock);
 
 	if (remaining <= 0) {
+		process_cleanup(p);
 		process_destroy(p);
 	}
 
@@ -210,6 +273,8 @@ int proc_start(startFn_t start, void *arg, const char *path)
 	process->ghosts = NULL;
 	process->reaper = NULL;
 	process->refs = 1;
+	process->exit = 0;
+	process->coredump = 0;
 
 	(void)proc_lockInit(&process->lock, &proc_lockAttrDefault, "process");
 
@@ -287,7 +352,8 @@ static void process_exception(unsigned int n, exc_context_t *ctx)
 
 	LIB_ASSERT_ALWAYS(hal_exceptionSupervisorMode(ctx) == 0, "exception in kernel");
 
-	(void)threads_sigpost(thread->process, thread, SIGKILL);
+	/* No exception to signal mapping (yet) - report as killed */
+	proc_crash(thread, SIGKILL);
 
 	/* Don't allow current thread to return to the userspace,
 	 * it will crash anyway. */
@@ -1266,6 +1332,7 @@ static void process_exec(thread_t *current, process_spawn_t *spawn)
 	}
 
 	if (err != EOK) {
+		current->ustack = NULL;
 		(void)threads_sigpost(current->process, current, SIGKILL);
 		proc_threadEnd();
 	}
@@ -1468,6 +1535,7 @@ void proc_vforkedDied(thread_t *thread, int state)
 
 	thread->execdata = NULL;
 	thread->ustack = NULL;
+	coredump_processDetach(thread->process);
 	proc_changeMap(thread->process, NULL, NULL, NULL);
 
 	proc_kill(thread->process);
@@ -1488,6 +1556,14 @@ void proc_vforkedDied(thread_t *thread, int state)
 }
 
 
+thread_t *proc_vforkParent(const thread_t *thread)
+{
+	const process_spawn_t *spawn = thread->execdata;
+
+	return (spawn != NULL) ? spawn->parent : NULL;
+}
+
+
 __attribute__((noreturn)) static void proc_vforkedExit(thread_t *current, int state)
 {
 	proc_vforkedDied(current, state);
@@ -1501,7 +1577,7 @@ void proc_exit(int code)
 	process_spawn_t *spawn = current->execdata;
 	arg_t args[2];
 
-	current->process->exit = code;
+	proc_setExit(current->process, code);
 
 	if (spawn != NULL) {
 		hal_cpuDisableInterrupts();

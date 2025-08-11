@@ -60,6 +60,7 @@ typedef struct _process_t {
 	pmap_t *pmapp;
 	int exit;
 
+	unsigned int coredump : 1;
 	unsigned int lazy : 1;
 	unsigned int posix : 1;
 
@@ -140,6 +141,9 @@ int proc_vfork(void);
 
 
 void proc_vforkedDied(struct _thread_t *thread, int state);
+
+
+struct _thread_t *proc_vforkParent(const struct _thread_t *thread);
 
 
 int proc_fork(void);
