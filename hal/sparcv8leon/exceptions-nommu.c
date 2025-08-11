@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <board_config.h>
+
 #include "hal/exceptions.h"
 #include "hal/cpu.h"
 #include "hal/console.h"
@@ -186,9 +188,11 @@ void *hal_exceptionsFaultAddr(unsigned int n, exc_context_t *ctx)
 
 int hal_exceptionsSetHandler(unsigned int n, excHandlerFn_t handler)
 {
+#ifndef KERNEL_REBOOT_ON_EXCEPTION
 	if (n == EXC_DEFAULT) {
 		exceptions_common.defaultHandler = handler;
 	}
+#endif
 
 	return 0;
 }

@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <board_config.h>
+
 #include "hal/exceptions.h"
 #include "hal/spinlock.h"
 #include "hal/cpu.h"
@@ -211,6 +213,8 @@ void *hal_exceptionsFaultAddr(unsigned int n, exc_context_t *ctx)
 int hal_exceptionsSetHandler(unsigned int n, excHandlerFn_t handler)
 {
 	int ret = 0;
+
+#ifndef KERNEL_REBOOT_ON_EXCEPTION
 	spinlock_ctx_t sc;
 
 	hal_spinlockSet(&exceptions.lock, &sc);
@@ -230,6 +234,7 @@ int hal_exceptionsSetHandler(unsigned int n, excHandlerFn_t handler)
 	}
 
 	hal_spinlockClear(&exceptions.lock, &sc);
+#endif
 
 	return ret;
 }
