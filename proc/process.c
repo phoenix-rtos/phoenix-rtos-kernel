@@ -333,7 +333,7 @@ static int process_tlsAssign(process_t *process, const process_tlsInfo_t *info)
 		}
 
 		/* Ensure the base pointer is within process' address space */
-		if (vm_mapBelongs(process, (void *)info->p_addr, info->p_filesz) < 0) {
+		if (vm_mapBelongs(process, (void *)info->p_addr, info->p_filesz, PROT_READ) < 0) {
 			return -EFAULT;
 		}
 	}
@@ -370,7 +370,7 @@ static int process_tlsAssign(process_t *process, const process_tlsInfo_t *info)
 		return -ENOEXEC;
 	}
 
-	if ((vm_mapBelongs(process, (ptr_t *)info->arm_m_tls, sizeof(ptr_t)) < 0)) {
+	if ((vm_mapBelongs(process, (ptr_t *)info->arm_m_tls, sizeof(ptr_t), PROT_WRITE) < 0)) {
 		return -EFAULT;
 	}
 #endif

@@ -1834,6 +1834,7 @@ int posix_ioctl(int fildes, unsigned long request, u8 *ustack)
 	msg_t msg;
 	void *data = NULL;
 	size_t size = IOCPARM_LEN(request);
+	vm_prot_t prot = 0U;
 
 	err = posix_getOpenFile(fildes, &f);
 	if (err == EOK) {
@@ -1844,10 +1845,18 @@ int posix_ioctl(int fildes, unsigned long request, u8 *ustack)
 			GETFROMSTACK(ustack, size_t, size, 3U);
 
 			if ((request & IOC_INOUT) != 0U) {
+				if ((request & IOC_IN) != 0U) {
+					prot |= PROT_READ;
+				}
+
+				if ((request & IOC_OUT) != 0U) {
+					prot |= (size <= sizeof(msg.o.raw)) ? PROT_WRITE : (PROT_READ | PROT_WRITE);
+				}
+
 				if (data == NULL) {
 					err = -EFAULT;
 				}
-				else if (vm_mapBelongs(proc_current()->process, data, size) < 0) {
+				else if (vm_mapBelongs(proc_current()->process, data, size, prot) < 0) {
 					err = -EFAULT;
 				}
 				else {
@@ -2138,6 +2147,7 @@ int posix_gethostname(char *name, size_t namelen)
 {
 	TRACE("gethostname(%zu)", namelen);
 
+	/* FIXME: verify name length, both for overflow and underflow */
 	(void)hal_strncpy(name, posix_common.hostname, namelen);
 
 	return 0;
