@@ -33,6 +33,7 @@
 #define MAX_FD_COUNT     1024
 #define INITIAL_FD_COUNT 32
 
+/* FIXME: some TRACE calls dereference user output buffers, which can be modified from another thread */
 #if 0 /* Debug */
 #define TRACE(str, ...) lib_printf("posix %x: " str "\n", proc_current()->process->id, ##__VA_ARGS__)
 #else
@@ -1116,6 +1117,7 @@ int posix_pipe(int fildes[2])
 	}
 
 	(void)proc_lockSet(&p->lock);
+	/* FIXME: fildes is user memory, which can be modified by another thread */
 	fildes[0] = _posix_allocfd(p, 0);
 	if (fildes[0] >= 0) {
 		fildes[1] = _posix_allocfd(p, fildes[0] + 1);
@@ -1834,6 +1836,7 @@ int posix_ioctl(int fildes, unsigned long request, u8 *ustack)
 	msg_t msg;
 	void *data = NULL;
 	size_t size = IOCPARM_LEN(request);
+	vm_prot_t prot = 0U;
 
 	err = posix_getOpenFile(fildes, &f);
 	if (err == EOK) {
@@ -1844,10 +1847,18 @@ int posix_ioctl(int fildes, unsigned long request, u8 *ustack)
 			GETFROMSTACK(ustack, size_t, size, 3U);
 
 			if ((request & IOC_INOUT) != 0U) {
+				if ((request & IOC_IN) != 0U) {
+					prot |= PROT_READ;
+				}
+
+				if ((request & IOC_OUT) != 0U) {
+					prot |= (size <= sizeof(msg.o.raw)) ? PROT_WRITE : (PROT_READ | PROT_WRITE);
+				}
+
 				if (data == NULL) {
 					err = -EFAULT;
 				}
-				else if (vm_mapBelongs(proc_current()->process, data, size) < 0) {
+				else if (vm_mapBelongs(proc_current()->process, data, size, prot) < 0) {
 					err = -EFAULT;
 				}
 				else {
@@ -1949,6 +1960,8 @@ int posix_socketpair(int domain, int type, int protocol, int sv[2])
 		return -EAFNOSUPPORT;
 	}
 
+
+	/* FIXME: sv is user memory, which can be modified by another thread */
 	sv[0] = posix_newFile(p, 0);
 	if (sv[0] < 0) {
 		pinfo_put(p);
@@ -2138,6 +2151,7 @@ int posix_gethostname(char *name, size_t namelen)
 {
 	TRACE("gethostname(%zu)", namelen);
 
+	/* FIXME: verify name length, both for overflow and underflow */
 	(void)hal_strncpy(name, posix_common.hostname, namelen);
 
 	return 0;
