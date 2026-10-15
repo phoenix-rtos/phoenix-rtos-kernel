@@ -28,16 +28,16 @@ enum { ftRegular,
 	ftFifo,
 	ftInetSocket,
 	ftUnixSocket,
-	ftTty };
+	ftTty,
+	ftLink,
+	ftDevice,
+	ftDirectory };
 
 
 /* FIXME: share with posixsrv */
 enum { pxBufferedPipe,
 	pxPipe,
 	pxPTY };
-
-
-#define F_SEEKABLE(type) ((type) == ftRegular)
 
 
 typedef struct {
@@ -48,7 +48,8 @@ typedef struct {
 	oid_t oid;
 	int refs;
 	unsigned int status;
-	u8 type;
+	unsigned int seekable : 1;
+	unsigned int type : 7;
 } open_file_t;
 
 
