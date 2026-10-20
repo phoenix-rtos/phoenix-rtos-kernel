@@ -634,7 +634,7 @@ int posix_statvfs(const char *path, int fildes, struct statvfs *buf)
 }
 
 
-int posix_open(const char *filename, int oflag, u8 *ustack)
+int posix_open(const char *filename, unsigned int oflag, u8 *ustack)
 {
 	TRACE("open(%s, %d, %d)", filename, oflag);
 	oid_t ln, oid, dev, pipesrv;
@@ -709,7 +709,7 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 			break;
 		}
 
-		err = proc_open(oid, (unsigned int)oflag);
+		err = proc_open(oid, oflag);
 		if (err < 0) {
 			break;
 		}
@@ -720,10 +720,12 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 		else {
 			/* multiplexer, e.g. /dev/ptmx */
 			f->oid.port = oid.port;
-			f->oid.id = (unsigned int)err;
+			f->oid.id = (id_t)err;
 		}
 
 		hal_memcpy(&f->ln, &ln, sizeof(ln));
+
+		f->refs = 1;
 
 		/* TODO: check for other types */
 		if (oid.port == pipesrv.port && proc_size(f->oid) < 0) {
@@ -736,11 +738,11 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 
 		f->offset = 0;
 
-		if (((unsigned int)oflag & O_TRUNC) != 0U) {
+		if ((oflag & O_TRUNC) != 0U) {
 			(void)posix_truncate(&f->oid, 0);
 		}
 
-		f->status = (unsigned int)oflag & ~(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
+		f->status = (u16)oflag & ~(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
 
 		posix_publishFile(p, fd, (unsigned int)oflag & O_CLOEXEC);
 		pinfo_put(p);
