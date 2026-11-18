@@ -562,10 +562,8 @@ static void _threads_cpuTimeMode(thread_t *t, int kernel)
 }
 
 
-static void _threads_cpuTimeCalc(thread_t *current, thread_t *selected, cpu_context_t *selCtx)
+static void _threads_cpuTimeCalc(thread_t *current, thread_t *selected, cpu_context_t *selCtx, time_t now)
 {
-	time_t now = _proc_gettimeRaw();
-
 	if (current != NULL) {
 		_threads_cpuTimeCharge(current, now);
 	}
@@ -775,13 +773,13 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	sched_window_t *actWindow = NULL, *bgWindow = NULL;
 	time_t wakeup = NO_WAKEUP;
 	time_t now = _proc_gettimeRaw();
+	time_t end;
 	time_t cycleStartElapsed;
 	syspage_sched_cycle_t *cycle = threads_common.cycles[cpuId];
 
 	(void)arg;
 	(void)n;
 	hal_lockScheduler();
-	SCHEDPROF_STAMP(tStaleNow);
 	SCHEDPROF_CNT(sc_schedule);
 
 	trace_eventSchedEnter(cpuId);
@@ -906,7 +904,9 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	}
 
 	/* Update CPU usage */
-	_threads_cpuTimeCalc(current, selected, selCtx);
+	end = _proc_gettimeRaw();
+	SCHEDPROF_STAMP(tStaleNow);
+	_threads_cpuTimeCalc(current, selected, selCtx, end);
 
 	/* Set next wakeup before scheduling window finish if window other than background (0) exists */
 	if ((wakeup == NO_WAKEUP) || (wakeup > SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8)) {
@@ -921,6 +921,11 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 		wakeup = _threads_claimSleepingMin(wakeup, now, threads_common.windows[0], cpuId);
 	}
 
+	/*
+	 * wakeup is relative to `now` sampled on scheduler entry - compensate for the time spent
+	 * in the scheduler since then, otherwise every wakeup is late by the scheduler duration
+	 */
+	wakeup -= end - now;
 	if (wakeup <= 0) {
 		wakeup = 1;
 	}
