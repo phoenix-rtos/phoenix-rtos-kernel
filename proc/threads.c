@@ -206,9 +206,9 @@ static void _threads_waking(thread_t *t)
  */
 
 
-static int threads_nonBackroundSchedWindows(void)
+static int threads_nonBackroundSchedWindows(const syspage_sched_cycle_t *cycle)
 {
-	return (threads_common.cycles[hal_cpuGetID()]->len > 0U) ? 1 : 0;
+	return (cycle->len > 0U) ? 1 : 0;
 }
 
 
@@ -237,9 +237,9 @@ static sched_window_t *_proc_threadSchedWindow(const thread_t *t)
 }
 
 
-static time_t threads_schedWindowsCycleDuration(void)
+static time_t threads_schedWindowsCycleDuration(const syspage_sched_cycle_t *cycle)
 {
-	return threads_common.cycles[hal_cpuGetID()]->windows[threads_common.cycles[hal_cpuGetID()]->len - 1U].stop;
+	return cycle->windows[cycle->len - 1U].stop;
 }
 
 
@@ -331,11 +331,11 @@ static void _threads_sleepingInsert(thread_t *t, time_t timeout)
 }
 
 
-static void _threads_dequeueAwakening(time_t now, size_t windowId)
+static void _threads_dequeueAwakening(time_t now, size_t windowId, unsigned int cpuId)
 {
 	thread_t *t;
 
-	if (threads_common.windows[windowId]->sleepMinClaimed != hal_cpuGetID()) {
+	if (threads_common.windows[windowId]->sleepMinClaimed != cpuId) {
 		return;
 	}
 
@@ -377,12 +377,12 @@ static int threads_timeintr(unsigned int n, cpu_context_t *context, void *arg)
 #endif
 	now = _proc_gettimeRaw();
 	SCHEDPROF_STAMP(tStaleNow);
-	if (threads_nonBackroundSchedWindows() != 0) {
-		_threads_dequeueAwakening(now, threads_common.actWindow[cpuId]);
+	if (threads_nonBackroundSchedWindows(threads_common.cycles[cpuId]) != 0) {
+		_threads_dequeueAwakening(now, threads_common.actWindow[cpuId], cpuId);
 	}
-	_threads_dequeueAwakening(now, threads_common.cycles[cpuId]->bgId);
+	_threads_dequeueAwakening(now, threads_common.cycles[cpuId]->bgId, cpuId);
 	if (threads_common.cycles[cpuId]->bgId != 0U) {
-		_threads_dequeueAwakening(now, 0U);
+		_threads_dequeueAwakening(now, 0U, cpuId);
 	}
 
 #ifdef SCHED_PROF
@@ -784,9 +784,9 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 
 	trace_eventSchedEnter(cpuId);
 
-	if (threads_nonBackroundSchedWindows() != 0) {
+	if (threads_nonBackroundSchedWindows(cycle) != 0) {
 		/* Update scheduling window to be scheduled in this call */
-		cycleStartElapsed = now % threads_schedWindowsCycleDuration();
+		cycleStartElapsed = now % threads_schedWindowsCycleDuration(cycle);
 		idx = 0;
 		while (cycleStartElapsed >= cycle->windows[idx].stop) {
 			idx++;
@@ -825,8 +825,8 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 			selected = bgWindow->ready[idx];
 			_readyRemove(selected, bgWindow);
 		}
-		else if (threads_common.windows[0]->ready[idx] != NULL) {
-			/* kernel threads window */
+		else if ((cycle->bgId != 0U) && (threads_common.windows[0]->ready[idx] != NULL)) {
+			/* kernel threads window (already checked as bgWindow if background window is 0) */
 			selected = threads_common.windows[0]->ready[idx];
 			_readyRemove(selected, threads_common.windows[0]);
 		}
@@ -1925,13 +1925,13 @@ static time_t _proc_nextWakeup(void)
 		}
 	}
 
-	if (threads_nonBackroundSchedWindows() == 0) {
+	if (threads_nonBackroundSchedWindows(cycle) == 0) {
 		return wakeup;
 	}
 
-	cycleStart = now - (now % threads_schedWindowsCycleDuration());
+	cycleStart = now - (now % threads_schedWindowsCycleDuration(cycle));
 	timeToWindow = cycleStart;
-	for (actWindowIdx = 0; now % threads_schedWindowsCycleDuration() >= cycle->windows[actWindowIdx].stop; actWindowIdx++) {
+	for (actWindowIdx = 0; now % threads_schedWindowsCycleDuration(cycle) >= cycle->windows[actWindowIdx].stop; actWindowIdx++) {
 		timeToWindow = cycleStart + cycle->windows[actWindowIdx].stop;
 	}
 
