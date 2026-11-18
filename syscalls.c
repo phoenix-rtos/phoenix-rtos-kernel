@@ -34,6 +34,7 @@
 #include "syspage.h"
 #include "perf/perf.h"
 #include "perf/trace-events.h"
+#include "proc/schedprof.h"
 
 #define SYSCALLS_NAME(name) syscalls_##name,
 
@@ -2312,6 +2313,21 @@ int syscalls_sys_namedResource(u8 *ustack)
 	*portId = port->portId;
 
 	return EOK;
+}
+
+
+/*
+ * Scheduler profiling (analysis only)
+ */
+
+
+int syscalls_sys_schedprof(u8 *ustack)
+{
+	int op;
+
+	GETFROMSTACK(ustack, int, op, 0U);
+
+	return proc_schedprofCtl(op);
 }
 
 

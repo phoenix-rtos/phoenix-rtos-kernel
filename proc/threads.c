@@ -24,6 +24,7 @@
 #include "msg.h"
 #include "ports.h"
 #include "perf/trace-events.h"
+#include "schedprof.h"
 
 #define TIME_T_MAX 0x7FFFFFFFFFFFFFFFLL /* LLONG_MAX */
 
@@ -114,7 +115,10 @@ static void _threads_cpuTimeToProcess(const thread_t *t);
 
 static time_t _proc_gettimeRaw(void)
 {
+	SCHEDPROF_L2_DECL_T0;
+	SCHEDPROF_CNT(sc_gettime);
 	time_t now = hal_timerGetUs();
+	SCHEDPROF_L2_SINCE_T0(sp_gettime);
 
 	LIB_ASSERT(now >= threads_common.prev, "timer non-monotonicity detected (%llu < %llu)", now, threads_common.prev);
 
@@ -255,7 +259,8 @@ static void _threads_updateWakeup(time_t now, thread_t *minimum, size_t windowId
 		}
 
 		if ((threads_common.windows[windowId]->sleepMin - now < SYSTICK_INTERVAL) && (threads_common.windows[windowId]->sleepMinClaimed == (unsigned int)-1)) {
-			hal_timerSetWakeup((unsigned int)threads_common.windows[windowId]->sleepMin);
+			/* Programs absolute time as relative - always overwritten by the following _threads_schedule() */
+			SCHEDPROF_SETWAKEUP_OVERRIDDEN((unsigned int)threads_common.windows[windowId]->sleepMin);
 			threads_common.windows[windowId]->sleepMinClaimed = hal_cpuGetID();
 		}
 	}
@@ -333,7 +338,11 @@ static void _threads_sleepingInsert(thread_t *t, time_t timeout)
 	}
 
 	(void)lib_rbInsert(&window->sleeping, &t->sleeplinkage);
-	_threads_updateWakeup(_proc_gettimeRaw(), minimum, windowId);
+	{
+		time_t now = _proc_gettimeRaw();
+		SCHEDPROF_STAMP(tStaleNow);
+		_threads_updateWakeup(now, minimum, windowId);
+	}
 }
 
 
@@ -352,6 +361,11 @@ static void _threads_dequeueAwakening(time_t now, size_t windowId)
 			break;
 		}
 
+#ifdef SCHED_PROF
+		if ((schedprof_common.wokeFirst < 0) || (t->wakeup < schedprof_common.wokeFirst)) {
+			schedprof_common.wokeFirst = t->wakeup;
+		}
+#endif
 		_proc_threadDequeue(t);
 		hal_cpuSetReturnValue(t->context, (void *)-ETIME);
 	}
@@ -367,11 +381,17 @@ static int threads_timeintr(unsigned int n, cpu_context_t *context, void *arg)
 	time_t now;
 	spinlock_ctx_t sc;
 	unsigned int cpuId = hal_cpuGetID();
+	SCHEDPROF_DECL_T0;
 
 	(void)context;
 
 	hal_spinlockSet(&threads_common.spinlock, &sc);
+	SCHEDPROF_CNT(sc_timeintr);
+#ifdef SCHED_PROF
+	schedprof_common.wokeFirst = -1;
+#endif
 	now = _proc_gettimeRaw();
+	SCHEDPROF_STAMP(tStaleNow);
 	if (threads_nonBackroundSchedWindows() != 0) {
 		_threads_dequeueAwakening(now, threads_common.actWindow[cpuId]);
 	}
@@ -380,6 +400,18 @@ static int threads_timeintr(unsigned int n, cpu_context_t *context, void *arg)
 		_threads_dequeueAwakening(now, 0U);
 	}
 
+#ifdef SCHED_PROF
+	if (schedprof_common.wokeFirst >= 0) {
+		SCHEDPROF_CNT(sc_timeintrWoke);
+		SCHEDPROF_ADD(sp_lateUs, now - schedprof_common.wokeFirst);
+		schedprof_common.tIrqWoke = schedprof_t0;
+	}
+	else if (threads_common.windows[threads_common.cycles[cpuId]->bgId]->sleepMin != NO_WAKEUP) {
+		SCHEDPROF_CNT(sc_timeintrEarly);
+	}
+#endif
+
+	SCHEDPROF_SINCE_T0(sp_timeintr);
 	hal_spinlockClear(&threads_common.spinlock, &sc);
 
 	/* Invoke scheduler */
@@ -753,6 +785,7 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	unsigned int idx;
 	process_t *proc;
 	cpu_context_t *signalCtx, *selCtx = NULL;
+	SCHEDPROF_DECL_T0;
 	unsigned int cpuId = hal_cpuGetID();
 	sched_window_t *actWindow = NULL, *bgWindow = NULL;
 	time_t wakeup = NO_WAKEUP;
@@ -763,6 +796,8 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	(void)arg;
 	(void)n;
 	hal_lockScheduler();
+	SCHEDPROF_STAMP(tStaleNow);
+	SCHEDPROF_CNT(sc_schedule);
 
 	trace_eventSchedEnter(cpuId);
 
@@ -905,9 +940,10 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 		wakeup = 1;
 	}
 
-	hal_timerSetWakeup((unsigned int)wakeup);
+	SCHEDPROF_SETWAKEUP((unsigned int)wakeup);
 
 	trace_eventSchedExit(cpuId);
+	SCHEDPROF_SCHED_EXIT();
 
 	return EOK;
 }
@@ -1520,6 +1556,11 @@ static int _proc_threadSleepAbs(time_t abs, time_t now, spinlock_ctx_t *sc)
 {
 	thread_t *current;
 
+	/* `now` has been sampled by the caller just before */
+	SCHEDPROF_STAMP(tSleep);
+	SCHEDPROF_STAMP(tStaleNow);
+	SCHEDPROF_CNT(sc_sleep);
+
 	/* Handle usleep(0) (yield) */
 	if (abs > now) {
 		current = _proc_current();
@@ -1533,6 +1574,7 @@ static int _proc_threadSleepAbs(time_t abs, time_t now, spinlock_ctx_t *sc)
 		_threads_enqueued(current);
 	}
 
+	SCHEDPROF_SINCE(sp_sleepPath, tSleep);
 	return hal_cpuReschedule(&threads_common.spinlock, sc);
 }
 
