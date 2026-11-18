@@ -248,25 +248,14 @@ static time_t threads_schedWindowsCycleDuration(void)
  */
 
 
-static void _threads_updateWakeup(time_t now, thread_t *minimum, size_t windowId)
+/*
+ * Only tracks the earliest wakeup of the window. The timer is programmed (and the wakeup
+ * claimed) by _threads_schedule(), which always follows a sleeping tree change.
+ * Note: sleepMin may be in the past - consumers clamp it.
+ */
+static void _threads_updateWakeup(thread_t *minimum, size_t windowId)
 {
-	if (minimum != NULL) {
-		if (now >= minimum->wakeup) {
-			threads_common.windows[windowId]->sleepMin = now;
-		}
-		else {
-			threads_common.windows[windowId]->sleepMin = minimum->wakeup;
-		}
-
-		if ((threads_common.windows[windowId]->sleepMin - now < SYSTICK_INTERVAL) && (threads_common.windows[windowId]->sleepMinClaimed == (unsigned int)-1)) {
-			/* Programs absolute time as relative - always overwritten by the following _threads_schedule() */
-			SCHEDPROF_SETWAKEUP_OVERRIDDEN((unsigned int)threads_common.windows[windowId]->sleepMin);
-			threads_common.windows[windowId]->sleepMinClaimed = hal_cpuGetID();
-		}
-	}
-	else {
-		threads_common.windows[windowId]->sleepMin = NO_WAKEUP;
-	}
+	threads_common.windows[windowId]->sleepMin = (minimum != NULL) ? minimum->wakeup : NO_WAKEUP;
 }
 
 
@@ -338,11 +327,7 @@ static void _threads_sleepingInsert(thread_t *t, time_t timeout)
 	}
 
 	(void)lib_rbInsert(&window->sleeping, &t->sleeplinkage);
-	{
-		time_t now = _proc_gettimeRaw();
-		SCHEDPROF_STAMP(tStaleNow);
-		_threads_updateWakeup(now, minimum, windowId);
-	}
+	_threads_updateWakeup(minimum, windowId);
 }
 
 
@@ -370,7 +355,7 @@ static void _threads_dequeueAwakening(time_t now, size_t windowId)
 		hal_cpuSetReturnValue(t->context, (void *)-ETIME);
 	}
 
-	_threads_updateWakeup(now, t, windowId);
+	_threads_updateWakeup(t, windowId);
 
 	threads_common.windows[windowId]->sleepMinClaimed = (unsigned int)-1;
 }
