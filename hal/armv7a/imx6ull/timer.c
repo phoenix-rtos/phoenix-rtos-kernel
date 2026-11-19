@@ -23,6 +23,7 @@ static struct {
 	volatile u32 *gpt1;
 
 	volatile u32 timerhi;
+	u32 epitCr; /* Shadow of EPIT1 CR (only the kernel modifies it) - saves a device read per wakeup programming */
 
 	intr_handler_t wakeuph;
 	intr_handler_t timerh;
@@ -43,7 +44,8 @@ static int timer_wakeupIrqHandler(unsigned int n, cpu_context_t *ctx, void *arg)
 	/* Clear irq flag and turn off timer */
 	/* Will be turned on again in the threads_timeitr via hal_setWakeup */
 
-	*(timer_common.epit1 + epit_cr) &= ~1U;
+	timer_common.epitCr &= ~1U;
+	*(timer_common.epit1 + epit_cr) = timer_common.epitCr;
 	*(timer_common.epit1 + epit_sr) = 1;
 	hal_cpuDataSyncBarrier();
 	hal_cpuInstrBarrier();
@@ -98,8 +100,12 @@ void hal_timerSetWakeup(u32 waitUs)
 	cyc = waitUs * 66U;
 
 	hal_spinlockSet(&timer_common.lock, &sc);
+	/* IOVW is set: writing LR also reloads a running counter, enabling is needed only after the IRQ */
 	*(timer_common.epit1 + epit_lr) = cyc;
-	*(timer_common.epit1 + epit_cr) |= 1U;
+	if ((timer_common.epitCr & 1U) == 0U) {
+		timer_common.epitCr |= 1U;
+		*(timer_common.epit1 + epit_cr) = timer_common.epitCr;
+	}
 	hal_spinlockClear(&timer_common.lock, &sc);
 }
 
@@ -160,8 +166,10 @@ void _hal_timerInit(u32 interval)
 	*(timer_common.epit1 + epit_cr) |= (1UL << 17) | 1U;
 	*(timer_common.epit1 + epit_lr) = (1000U * 1000U) / interval;
 	*(timer_common.epit1 + epit_cr) &= ~1U;
-	*(timer_common.epit1 + epit_cr) = 0x016a000e;
-	*(timer_common.epit1 + epit_cr) |= 1U;
+	timer_common.epitCr = 0x016a000eU;
+	*(timer_common.epit1 + epit_cr) = timer_common.epitCr;
+	timer_common.epitCr |= 1U;
+	*(timer_common.epit1 + epit_cr) = timer_common.epitCr;
 
 	*(timer_common.gpt1 + gpt_cr) &= ~1U;
 	*(timer_common.gpt1 + gpt_ir) &= ~0x3fU;
