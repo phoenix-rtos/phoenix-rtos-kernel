@@ -769,6 +769,7 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	process_t *proc;
 	cpu_context_t *signalCtx, *selCtx = NULL;
 	SCHEDPROF_DECL_T0;
+	SCHEDPROF_L3_DECL_PHASE;
 	unsigned int cpuId = hal_cpuGetID();
 	sched_window_t *actWindow = NULL, *bgWindow = NULL;
 	time_t wakeup = NO_WAKEUP;
@@ -851,6 +852,13 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 
 	LIB_ASSERT(selected != NULL, "no threads to schedule");
 
+#ifdef SCHED_PROF
+	if (selected == current) {
+		SCHEDPROF_CNT(sc_schedSame);
+	}
+#endif
+	SCHEDPROF_L3_PHASE(sp_schedSelect);
+
 	if (selected != NULL) {
 		selected->cpuId = cpuId;
 		threads_common.current[cpuId] = selected;
@@ -903,6 +911,8 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 #endif
 	}
 
+	SCHEDPROF_L3_PHASE(sp_schedSwitch);
+
 	/* Update CPU usage */
 	end = _proc_gettimeRaw();
 	SCHEDPROF_STAMP(tStaleNow);
@@ -933,6 +943,7 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	SCHEDPROF_SETWAKEUP((unsigned int)wakeup);
 
 	trace_eventSchedExit(cpuId);
+	SCHEDPROF_L3_PHASE(sp_schedTail);
 	SCHEDPROF_SCHED_EXIT();
 
 	return EOK;
