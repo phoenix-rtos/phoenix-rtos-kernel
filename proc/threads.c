@@ -955,19 +955,12 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 
 	SCHEDPROF_L3_PHASE(sp_schedSwitch);
 
-	/* Update CPU usage and wait statistics */
+	/* Time for the timer programming, CPU usage and wait statistics */
 	end = _proc_gettimeRaw();
 	SCHEDPROF_STAMP(tStaleNow);
 	if (windows == 0) {
 		now = end;
 	}
-	if (preempted != 0) {
-		_threads_preempted(current, end);
-	}
-	if (selected != NULL) {
-		_threads_scheduling(selected, end);
-	}
-	_threads_cpuTimeCalc(current, selected, selCtx, end);
 
 	/*
 	 * Set next wakeup before scheduling window finish if window other than background (0) exists.
@@ -1033,6 +1026,15 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 		SCHEDPROF_CNT(sc_setwakeupSkip);
 	}
 #endif
+
+	/* Accounting after the timer programming - everything in between adds to wakeup lateness */
+	if (preempted != 0) {
+		_threads_preempted(current, end);
+	}
+	if (selected != NULL) {
+		_threads_scheduling(selected, end);
+	}
+	_threads_cpuTimeCalc(current, selected, selCtx, end);
 
 	trace_eventSchedExit(cpuId);
 	SCHEDPROF_L3_PHASE(sp_schedTail);
