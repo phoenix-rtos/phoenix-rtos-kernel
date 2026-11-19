@@ -690,6 +690,7 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	cpu_context_t *signalCtx, *selCtx = NULL;
 	unsigned int cpuId = hal_cpuGetID();
 	SCHEDPROF_DECL_T0;
+	SCHEDPROF_L3_DECL_PHASE;
 
 	(void)arg;
 	(void)n;
@@ -736,6 +737,13 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	}
 
 	LIB_ASSERT(selected != NULL, "no threads to schedule");
+
+#ifdef SCHED_PROF
+	if (selected == current) {
+		SCHEDPROF_CNT(sc_schedSame);
+	}
+#endif
+	SCHEDPROF_L3_PHASE(sp_schedSelect);
 
 	if (selected != NULL) {
 		selected->cpuId = cpuId;
@@ -789,10 +797,13 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 #endif
 	}
 
+	SCHEDPROF_L3_PHASE(sp_schedSwitch);
+
 	/* Update CPU usage */
 	_threads_cpuTimeCalc(current, selected, selCtx);
 
 	trace_eventSchedExit(cpuId);
+	SCHEDPROF_L3_PHASE(sp_schedTail);
 	SCHEDPROF_SCHED_EXIT();
 
 	return EOK;
