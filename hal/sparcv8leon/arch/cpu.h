@@ -138,6 +138,14 @@
 
 #define MAX_CPU_COUNT NUM_CPUS
 
+#if NUM_CPUS > 1
+/*
+ * One wakeup timer shared by all CPUs (its IRQ is broadcast to all of them), hal_timerSetWakeup()
+ * on any CPU reprograms it - the scheduler has to keep the earliest deadline of all CPUs armed
+ */
+#define HAL_TIMER_WAKEUP_SHARED
+#endif
+
 #define SYSTICK_INTERVAL 1000
 
 

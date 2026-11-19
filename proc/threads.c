@@ -79,6 +79,9 @@ static struct {
 	size_t *actWindow;              /* Currently scheduled window for each CPU */
 	syspage_sched_cycle_t **cycles; /* Scheduler cycle configuration for each CPU */
 	u8 *timerRearm;                 /* Per CPU: wakeup timer fired (or not armed yet), the next reschedule must program it */
+#ifdef HAL_TIMER_WAKEUP_SHARED
+	time_t timerArmedAt; /* Absolute deadline the wakeup timer shared by all CPUs is armed for */
+#endif
 	thread_t **current;
 #ifdef CPUTIME_SPLIT_ENABLE
 	spinlock_t *cpuSpinlock;
@@ -1005,6 +1008,23 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	 * pass before the timer fires and the periodic tick may stay where it is (as before the
 	 * scheduler programmed the timer - the time slice of the selected thread ends with the tick).
 	 */
+#ifdef HAL_TIMER_WAKEUP_SHARED
+	/*
+	 * One timer for all CPUs: each CPU only knows its own deadlines (windows, claims), so keep the
+	 * earliest one armed - program only if the armed deadline passed (the timer fired, its IRQ is
+	 * delivered to all CPUs, so all of them reschedule and the earliest target wins) or this CPU
+	 * needs an earlier one. `wakeup` is relative to `end` here, the wakeup timer counts the same
+	 * clock as hal_timerGetUs(), so it can't fire before timerArmedAt.
+	 */
+	(void)rearm;
+	if ((threads_common.timerArmedAt <= end) || ((end + wakeup) < threads_common.timerArmedAt)) {
+		SCHEDPROF_SETWAKEUP((unsigned int)wakeup);
+		threads_common.timerArmedAt = end + wakeup;
+	}
+	else {
+		SCHEDPROF_CNT(sc_setwakeupSkip);
+	}
+#else
 	if (rearm != 0) {
 		SCHEDPROF_SETWAKEUP((unsigned int)wakeup);
 		threads_common.timerRearm[cpuId] = 0U;
@@ -1012,6 +1032,7 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	else {
 		SCHEDPROF_CNT(sc_setwakeupSkip);
 	}
+#endif
 
 	trace_eventSchedExit(cpuId);
 	SCHEDPROF_L3_PHASE(sp_schedTail);
@@ -3814,6 +3835,9 @@ int _threads_init(vm_map_t *kmap, vm_object_t *kernel)
 	if (threads_common.timerRearm == NULL) {
 		return -ENOMEM;
 	}
+#ifdef HAL_TIMER_WAKEUP_SHARED
+	threads_common.timerArmedAt = 0;
+#endif
 	for (i = 0; i < hal_cpuGetCount(); i++) {
 		threads_common.actWindow[i] = 0U;
 		threads_common.timerRearm[i] = 1U;
