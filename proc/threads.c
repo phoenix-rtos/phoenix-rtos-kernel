@@ -335,20 +335,36 @@ static void _threads_sleepingInsert(thread_t *t, time_t timeout)
 
 static void _threads_dequeueAwakening(time_t now, size_t windowId, unsigned int cpuId)
 {
+	sched_window_t *window = threads_common.windows[windowId];
 	thread_t *t;
+#ifdef SCHED_PROF
+	int woke = 0;
+#endif
 
-	if (threads_common.windows[windowId]->sleepMinClaimed != cpuId) {
+	/*
+	 * Wake all due sleepers regardless of which CPU claimed the wakeup - the claim only says which
+	 * CPU programmed its timer for it. Waking only on the claiming CPU delays wakeups (by a tick
+	 * or more) whenever the timer interrupt arrives elsewhere or before the claim was taken:
+	 * periodic tick rotated between CPUs, return from low power mode (hal_cpuLowPower()) with
+	 * a periodic timer, or a wakeup timer shared between CPUs.
+	 */
+	if ((window->sleepMin == NO_WAKEUP) || (window->sleepMin > now)) {
+		/* Nothing due - the claiming CPU's timer has fired, the next reschedule has to claim again */
+		if (window->sleepMinClaimed == cpuId) {
+			window->sleepMinClaimed = (unsigned int)-1;
+		}
 		return;
 	}
 
 	for (;;) {
-		t = lib_treeof(thread_t, sleeplinkage, lib_rbMinimum(threads_common.windows[windowId]->sleeping.root));
+		t = lib_treeof(thread_t, sleeplinkage, lib_rbMinimum(window->sleeping.root));
 
 		if (t == NULL || t->wakeup > now) {
 			break;
 		}
 
 #ifdef SCHED_PROF
+		woke = 1;
 		if ((schedprof_common.wokeFirst < 0) || (t->wakeup < schedprof_common.wokeFirst)) {
 			schedprof_common.wokeFirst = t->wakeup;
 		}
@@ -357,9 +373,15 @@ static void _threads_dequeueAwakening(time_t now, size_t windowId, unsigned int 
 		hal_cpuSetReturnValue(t->context, (void *)-ETIME);
 	}
 
+#ifdef SCHED_PROF
+	if ((woke != 0) && (window->sleepMinClaimed != cpuId)) {
+		SCHEDPROF_CNT(sc_wokeUnclaimed);
+	}
+#endif
+
 	_threads_updateWakeup(t, windowId);
 
-	threads_common.windows[windowId]->sleepMinClaimed = (unsigned int)-1;
+	window->sleepMinClaimed = (unsigned int)-1;
 }
 
 
