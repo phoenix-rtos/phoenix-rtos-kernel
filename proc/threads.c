@@ -801,7 +801,7 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	time_t cycleStartElapsed;
 	syspage_sched_cycle_t *cycle = threads_common.cycles[cpuId];
 	int windows = threads_nonBackroundSchedWindows(cycle);
-	int preempted = 0;
+	int preempted = 0, tick;
 
 	(void)arg;
 	(void)n;
@@ -954,9 +954,14 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	}
 	_threads_cpuTimeCalc(current, selected, selCtx, end);
 
-	/* Set next wakeup before scheduling window finish if window other than background (0) exists */
-	if ((wakeup == NO_WAKEUP) || (wakeup > SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8)) {
-		wakeup = SYSTICK_INTERVAL;
+	/*
+	 * Set next wakeup before scheduling window finish if window other than background (0) exists.
+	 * Otherwise fall back to the periodic tick - but still claim sleepers due up to 1/8 after it
+	 * (as the tick would only fire shortly before them, costing an extra interrupt).
+	 */
+	tick = ((wakeup == NO_WAKEUP) || (wakeup > SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8)) ? 1 : 0;
+	if (tick != 0) {
+		wakeup = SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8;
 	}
 	/* Handle sleeping wakeups */
 	if (actWindow != NULL) {
@@ -965,6 +970,10 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	wakeup = _threads_claimSleepingMin(wakeup, now, bgWindow, cpuId);
 	if (cycle->bgId != 0U) {
 		wakeup = _threads_claimSleepingMin(wakeup, now, threads_common.windows[0], cpuId);
+	}
+	if ((tick != 0) && (wakeup == SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8)) {
+		/* No sleeper claimed (claims lower wakeup strictly below the limit) */
+		wakeup = SYSTICK_INTERVAL;
 	}
 
 	/*
