@@ -30,6 +30,10 @@ static struct {
 
 	u32 ticksPerFreq;
 	spinlock_t sp;
+
+	/* Exact reciprocal of the cycles -> us divisor (ticksPerFreq * CPU count), see hal_timerCyc2us() */
+	u64 cyc2usMul;
+	u32 cyc2usShift;
 } timer_common;
 
 
@@ -66,8 +70,58 @@ static int _timer_irqHandler(unsigned int n, cpu_context_t *ctx, void *arg)
 }
 
 
+/* High 64 bits of a 64x64-bit product */
+static inline u64 timer_umulh64(u64 a, u64 b)
+{
+	u32 a0 = (u32)a, a1 = (u32)(a >> 32), b0 = (u32)b, b1 = (u32)(b >> 32);
+	u64 p00 = (u64)a0 * b0, p01 = (u64)a0 * b1, p10 = (u64)a1 * b0, p11 = (u64)a1 * b1;
+	u64 mid = (p00 >> 32) + (u32)p01 + (u32)p10;
+
+	return p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+}
+
+
+/*
+ * Precomputes m = ceil(2^(63 + l) / d), l = ceil(log2(d)), so that for any n < 2^63:
+ * n / d == (n * m) >> (63 + l) (m * d - 2^(63 + l) < d <= 2^l, Granlund-Montgomery).
+ */
+static void timer_cyc2usInit(void)
+{
+	u32 d = timer_common.ticksPerFreq * hal_cpuGetCount();
+	u32 l = 0;
+	u64 rem, x1, x0;
+
+	if (d < 2U) {
+		timer_common.cyc2usMul = 0;
+		return;
+	}
+
+	while (((u64)1 << l) < (u64)d) {
+		l++;
+	}
+
+	/* Long division of 2^(63 + l) = 2^(l - 1) * 2^64 by d, 2^(l - 1) < d */
+	rem = (u64)1 << (l - 1U);
+	x1 = (rem << 32) / d;
+	rem = (rem << 32) % d;
+	x0 = (rem << 32) / d;
+	rem = (rem << 32) % d;
+
+	timer_common.cyc2usMul = (x1 << 32) | x0;
+	if (rem != 0U) {
+		timer_common.cyc2usMul++;
+	}
+	timer_common.cyc2usShift = l - 1U;
+}
+
+
 static time_t hal_timerCyc2us(time_t cyc)
 {
+	/* Called on every clock read - avoid the 64-bit division by a runtime value (libgcc call) */
+	if (timer_common.cyc2usMul != 0U) {
+		return (time_t)(timer_umulh64((u64)cyc * 1000U, timer_common.cyc2usMul) >> timer_common.cyc2usShift);
+	}
+
 	return (cyc * 1000LL) / ((time_t)timer_common.ticksPerFreq * (time_t)hal_cpuGetCount());
 }
 
@@ -174,6 +228,7 @@ void _hal_timerInit(u32 interval)
 	*(timer_common.ttc + cnt_ctrl) = 0x10;
 
 	hal_timerSetPrescaler(interval * hal_cpuGetCount());
+	timer_cyc2usInit();
 
 	hal_spinlockCreate(&timer_common.sp, "timer");
 	timer_common.handler.f = _timer_irqHandler;
