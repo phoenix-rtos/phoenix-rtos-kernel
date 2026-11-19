@@ -282,6 +282,7 @@ static int threads_timeintr(unsigned int n, cpu_context_t *context, void *arg)
 	thread_t *t;
 	time_t now;
 	spinlock_ctx_t sc;
+	unsigned int cpuId = hal_cpuGetID();
 	SCHEDPROF_DECL_T0;
 #ifdef SCHED_PROF
 	time_t schedprofFirst = -1;
@@ -289,14 +290,12 @@ static int threads_timeintr(unsigned int n, cpu_context_t *context, void *arg)
 
 	(void)context;
 
-	/* parasoft-begin-suppress MISRAC2012-RULE_14_3 "hal_cpuGetID()'s return value might
-	 * not be known at compile time for different architectures" */
-	if (hal_cpuGetID() != 0U) {
-		/* Invoke scheduler */
-		return 1;
-	}
-	/* parasoft-end-suppress MISRAC2012-RULE_14_3 */
-
+	/*
+	 * Wake due sleepers on every CPU's timer interrupt: the tick may be rotated between CPUs
+	 * (zynq7000, zynqmp), each CPU may have its own wakeup timer programmed by the sleep path
+	 * (ia32 LAPIC), or one timer IRQ is broadcast to all CPUs (sparc gr712rc/gr740) - waking
+	 * only on CPU 0 delayed wakeups until the next timer interrupt that hit CPU 0.
+	 */
 	hal_spinlockSet(&threads_common.spinlock, &sc);
 	SCHEDPROF_CNT(sc_timeintr);
 	now = _proc_gettimeRaw();
@@ -329,7 +328,13 @@ static int threads_timeintr(unsigned int n, cpu_context_t *context, void *arg)
 	}
 #endif
 
-	_threads_updateWakeup(now, t);
+	/* Programming the next wakeup from here stays on CPU 0 (other CPUs keep their timer period) */
+	/* parasoft-begin-suppress MISRAC2012-RULE_14_3 "hal_cpuGetID()'s return value might
+	 * not be known at compile time for different architectures" */
+	if (cpuId == 0U) {
+		_threads_updateWakeup(now, t);
+	}
+	/* parasoft-end-suppress MISRAC2012-RULE_14_3 */
 
 	SCHEDPROF_SINCE_T0(sp_timeintr);
 	hal_spinlockClear(&threads_common.spinlock, &sc);
