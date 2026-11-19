@@ -775,10 +775,11 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	unsigned int cpuId = hal_cpuGetID();
 	sched_window_t *actWindow = NULL, *bgWindow = NULL;
 	time_t wakeup = NO_WAKEUP;
-	time_t now = _proc_gettimeRaw();
-	time_t end;
+	time_t now = 0, end;
 	time_t cycleStartElapsed;
 	syspage_sched_cycle_t *cycle = threads_common.cycles[cpuId];
+	int windows = threads_nonBackroundSchedWindows(cycle);
+	int preempted = 0;
 
 	(void)arg;
 	(void)n;
@@ -787,7 +788,10 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 
 	trace_eventSchedEnter(cpuId);
 
-	if (threads_nonBackroundSchedWindows(cycle) != 0) {
+	if (windows != 0) {
+		/* Window selection needs the time on entry, otherwise a single clock read at the end suffices */
+		now = _proc_gettimeRaw();
+
 		/* Update scheduling window to be scheduled in this call */
 		cycleStartElapsed = now % threads_schedWindowsCycleDuration(cycle);
 		idx = 0;
@@ -813,7 +817,7 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 		/* Move thread to the end of queue corresponding to its scheduling window */
 		if (current->state == READY) {
 			_readyAdd(current, _proc_threadSchedWindow(current));
-			_threads_preempted(current, now);
+			preempted = 1;
 		}
 	}
 
@@ -895,7 +899,6 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 			hal_cpuTlsSet(&selected->tls, selCtx);
 		}
 
-		_threads_scheduling(selected, now);
 		hal_cpuRestore(context, selCtx);
 
 #if defined(STACK_CANARY) || !defined(NDEBUG)
@@ -915,9 +918,18 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 
 	SCHEDPROF_L3_PHASE(sp_schedSwitch);
 
-	/* Update CPU usage */
+	/* Update CPU usage and wait statistics */
 	end = _proc_gettimeRaw();
 	SCHEDPROF_STAMP(tStaleNow);
+	if (windows == 0) {
+		now = end;
+	}
+	if (preempted != 0) {
+		_threads_preempted(current, end);
+	}
+	if (selected != NULL) {
+		_threads_scheduling(selected, end);
+	}
 	_threads_cpuTimeCalc(current, selected, selCtx, end);
 
 	/* Set next wakeup before scheduling window finish if window other than background (0) exists */
@@ -934,8 +946,9 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	}
 
 	/*
-	 * wakeup is relative to `now` sampled on scheduler entry - compensate for the time spent
-	 * in the scheduler since then, otherwise every wakeup is late by the scheduler duration
+	 * With scheduling windows wakeup is relative to `now` sampled on scheduler entry - compensate
+	 * for the time spent in the scheduler since then, otherwise every wakeup is late by the
+	 * scheduler duration (no-op without windows, now == end)
 	 */
 	wakeup -= end - now;
 	if (wakeup <= 0) {
