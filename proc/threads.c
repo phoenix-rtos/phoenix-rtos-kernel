@@ -32,7 +32,7 @@ _Static_assert((PH_CLK_TCK * SYSTICK_INTERVAL) <= 1000000,
 		"times() would report the user/system split finer than the scheduler samples it");
 
 /* clang-format off */
-enum { event_scheduling, event_enqueued, event_waking, event_preempted };
+enum { event_scheduling, event_waking, event_preempted };
 /* clang-format on */
 
 #define UNLOCK_DONT_YIELD 0
@@ -98,6 +98,7 @@ _Static_assert(NPRIOS <= sizeof(threads_common.readyBitmask) * 8U, "NPRIOS must 
 
 static thread_t *_proc_current(void);
 static void _proc_threadDequeue(thread_t *t);
+static void _proc_threadDequeueAt(thread_t *t, time_t now);
 static int _proc_threadWait(thread_t **queue, time_t timeout, spinlock_ctx_t *scp);
 static void _threads_cpuTimeMode(thread_t *t, int kernel);
 static void _threads_cpuTimeToProcess(const thread_t *t);
@@ -140,12 +141,13 @@ static int _proc_threadWakeup(thread_t **queue);
 static int _proc_threadBroadcast(thread_t **queue);
 
 
-/* Note: always called with threads_common.spinlock set */
-static void _threads_updateWaits(thread_t *t, int type)
+/*
+ * Note: always called with threads_common.spinlock set.
+ * `now` is a time sampled by the caller on the same path (avoids a clock read per event).
+ */
+static void _threads_updateWaits(thread_t *t, int type, time_t now)
 {
-	time_t now = 0, wait;
-
-	now = _proc_gettimeRaw();
+	time_t wait;
 
 	if (type == event_waking || type == event_preempted) {
 		t->readyTime = now;
@@ -163,30 +165,30 @@ static void _threads_updateWaits(thread_t *t, int type)
 }
 
 
-static void _threads_scheduling(thread_t *t)
+static void _threads_scheduling(thread_t *t, time_t now)
 {
-	_threads_updateWaits(t, event_scheduling);
+	_threads_updateWaits(t, event_scheduling, now);
 	trace_eventThreadScheduling(proc_getTid(t));
 }
 
 
-static void _threads_preempted(thread_t *t)
+static void _threads_preempted(thread_t *t, time_t now)
 {
-	_threads_updateWaits(t, event_preempted);
+	_threads_updateWaits(t, event_preempted, now);
 	trace_eventThreadPreempted(proc_getTid(t));
 }
 
 
 static void _threads_enqueued(thread_t *t)
 {
-	_threads_updateWaits(t, event_enqueued);
+	/* Wait statistics only track ready threads, nothing to update */
 	trace_eventThreadEnqueued(proc_getTid(t));
 }
 
 
-static void _threads_waking(thread_t *t)
+static void _threads_waking(thread_t *t, time_t now)
 {
-	_threads_updateWaits(t, event_waking);
+	_threads_updateWaits(t, event_waking, now);
 	trace_eventThreadWaking(proc_getTid(t));
 }
 
@@ -312,7 +314,7 @@ static int threads_timeintr(unsigned int n, cpu_context_t *context, void *arg)
 			schedprofFirst = t->wakeup;
 		}
 #endif
-		_proc_threadDequeue(t);
+		_proc_threadDequeueAt(t, now);
 		hal_cpuSetReturnValue(t->context, (void *)-ETIME);
 	}
 
@@ -495,10 +497,8 @@ static void _threads_cpuTimeMode(thread_t *t, int kernel)
 }
 
 
-static void _threads_cpuTimeCalc(thread_t *current, thread_t *selected, cpu_context_t *selCtx)
+static void _threads_cpuTimeCalc(thread_t *current, thread_t *selected, cpu_context_t *selCtx, time_t now)
 {
-	time_t now = _proc_gettimeRaw();
-
 	if (current != NULL) {
 		_threads_cpuTimeCharge(current, now);
 	}
@@ -689,6 +689,8 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	process_t *proc;
 	cpu_context_t *signalCtx, *selCtx = NULL;
 	unsigned int cpuId = hal_cpuGetID();
+	time_t now;
+	int preempted = 0;
 	SCHEDPROF_DECL_T0;
 	SCHEDPROF_L3_DECL_PHASE;
 
@@ -709,7 +711,7 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 		/* Move thread to the end of queue */
 		if (current->state == READY) {
 			_readyAdd(current);
-			_threads_preempted(current);
+			preempted = 1;
 		}
 	}
 
@@ -779,7 +781,6 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 			hal_cpuTlsSet(&selected->tls, selCtx);
 		}
 
-		_threads_scheduling(selected);
 		hal_cpuRestore(context, selCtx);
 
 #if defined(STACK_CANARY) || !defined(NDEBUG)
@@ -799,8 +800,15 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 
 	SCHEDPROF_L3_PHASE(sp_schedSwitch);
 
-	/* Update CPU usage */
-	_threads_cpuTimeCalc(current, selected, selCtx);
+	/* Update CPU usage and wait statistics - one clock read for all of them */
+	now = _proc_gettimeRaw();
+	if (preempted != 0) {
+		_threads_preempted(current, now);
+	}
+	if (selected != NULL) {
+		_threads_scheduling(selected, now);
+	}
+	_threads_cpuTimeCalc(current, selected, selCtx, now);
 
 	trace_eventSchedExit(cpuId);
 	SCHEDPROF_L3_PHASE(sp_schedTail);
@@ -997,7 +1005,7 @@ int proc_threadCreate(process_t *process, startFn_t start, int *id, priority_t p
 	trace_eventThreadCreate(t);
 
 	/* Insert thread to scheduler queue */
-	_threads_waking(t);
+	_threads_waking(t, _proc_gettimeRaw());
 	_readyAdd(t);
 
 	hal_spinlockClear(&threads_common.spinlock, &sc);
@@ -1274,7 +1282,7 @@ void proc_changeMap(process_t *proc, vm_map_t *map, vm_map_t *imap, pmap_t *pmap
  * Sleeping and waiting
  */
 
-static void _proc_threadDequeue(thread_t *t)
+static void _proc_threadDequeueAt(thread_t *t, time_t now)
 {
 	unsigned int i;
 
@@ -1282,7 +1290,7 @@ static void _proc_threadDequeue(thread_t *t)
 		return;
 	}
 
-	_threads_waking(t);
+	_threads_waking(t, now);
 
 	if (t->wait != NULL) {
 		LIST_REMOVE(t->wait, t);
@@ -1306,6 +1314,14 @@ static void _proc_threadDequeue(thread_t *t)
 
 	if (i == hal_cpuGetCount()) {
 		_readyAdd(t);
+	}
+}
+
+
+static void _proc_threadDequeue(thread_t *t)
+{
+	if (t->state != GHOST) {
+		_proc_threadDequeueAt(t, _proc_gettimeRaw());
 	}
 }
 
