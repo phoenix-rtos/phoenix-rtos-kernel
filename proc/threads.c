@@ -78,6 +78,7 @@ static struct {
 	sched_window_t **windows;       /* window 0 is for kernel threads and default partition */
 	size_t *actWindow;              /* Currently scheduled window for each CPU */
 	syspage_sched_cycle_t **cycles; /* Scheduler cycle configuration for each CPU */
+	u8 *timerRearm;                 /* Per CPU: wakeup timer fired (or not armed yet), the next reschedule must program it */
 	thread_t **current;
 #ifdef CPUTIME_SPLIT_ENABLE
 	spinlock_t *cpuSpinlock;
@@ -396,6 +397,7 @@ static int threads_timeintr(unsigned int n, cpu_context_t *context, void *arg)
 
 	hal_spinlockSet(&threads_common.spinlock, &sc);
 	SCHEDPROF_CNT(sc_timeintr);
+	threads_common.timerRearm[cpuId] = 1U;
 #ifdef SCHED_PROF
 	schedprof_common.wokeFirst = -1;
 #endif
@@ -770,18 +772,28 @@ static int _threads_checkSignal(thread_t *selected, process_t *proc);
 static int _threads_trySignalDeliver(thread_t *selected, process_t *proc, cpu_context_t *signalCtx, unsigned int oldmask, const int src);
 
 
-static time_t _threads_claimSleepingMin(time_t wakeup, time_t now, sched_window_t *window, unsigned int cpuId)
+/*
+ * Lowers *wakeup (relative to now) to the window's earliest wakeup if this CPU can claim it.
+ * Returns 1 if the claim was taken in this call - the timer has to be programmed for it. A claim
+ * already held by this CPU means its timer is armed no later than sleepMin (sleepMin only moves
+ * earlier through _threads_sleepingInsert(), which drops the claim, and timeintr drops it too).
+ */
+static int _threads_claimSleepingMin(time_t *wakeup, time_t now, sched_window_t *window, unsigned int cpuId)
 {
 	if ((window->sleepMinClaimed != (unsigned int)-1) && (window->sleepMinClaimed != cpuId)) {
 		/* Already claimed by other CPU */
-		return wakeup;
+		return 0;
 	}
-	if ((window->sleepMin == NO_WAKEUP) || (window->sleepMin >= now + wakeup)) {
+	if ((window->sleepMin == NO_WAKEUP) || (window->sleepMin >= now + *wakeup)) {
 		/* No thread to awaken before wakeup */
-		return wakeup;
+		return 0;
+	}
+	*wakeup = window->sleepMin - now;
+	if (window->sleepMinClaimed == cpuId) {
+		return 0;
 	}
 	window->sleepMinClaimed = cpuId;
-	return window->sleepMin - now;
+	return 1;
 }
 
 
@@ -801,7 +813,7 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	time_t cycleStartElapsed;
 	syspage_sched_cycle_t *cycle = threads_common.cycles[cpuId];
 	int windows = threads_nonBackroundSchedWindows(cycle);
-	int preempted = 0, tick;
+	int preempted = 0, tick, rearm;
 
 	(void)arg;
 	(void)n;
@@ -964,12 +976,13 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 		wakeup = SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8;
 	}
 	/* Handle sleeping wakeups */
+	rearm = (int)threads_common.timerRearm[cpuId];
 	if (actWindow != NULL) {
-		wakeup = _threads_claimSleepingMin(wakeup, now, actWindow, cpuId);
+		rearm |= _threads_claimSleepingMin(&wakeup, now, actWindow, cpuId);
 	}
-	wakeup = _threads_claimSleepingMin(wakeup, now, bgWindow, cpuId);
+	rearm |= _threads_claimSleepingMin(&wakeup, now, bgWindow, cpuId);
 	if (cycle->bgId != 0U) {
-		wakeup = _threads_claimSleepingMin(wakeup, now, threads_common.windows[0], cpuId);
+		rearm |= _threads_claimSleepingMin(&wakeup, now, threads_common.windows[0], cpuId);
 	}
 	if ((tick != 0) && (wakeup == SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8)) {
 		/* No sleeper claimed (claims lower wakeup strictly below the limit) */
@@ -986,7 +999,19 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 		wakeup = 1;
 	}
 
-	SCHEDPROF_SETWAKEUP((unsigned int)wakeup);
+	/*
+	 * Program the timer only if it fired or a new wakeup was claimed. Otherwise it is still armed
+	 * for an earlier or equal deadline: claimed sleepers are unchanged, a window boundary can't
+	 * pass before the timer fires and the periodic tick may stay where it is (as before the
+	 * scheduler programmed the timer - the time slice of the selected thread ends with the tick).
+	 */
+	if (rearm != 0) {
+		SCHEDPROF_SETWAKEUP((unsigned int)wakeup);
+		threads_common.timerRearm[cpuId] = 0U;
+	}
+	else {
+		SCHEDPROF_CNT(sc_setwakeupSkip);
+	}
 
 	trace_eventSchedExit(cpuId);
 	SCHEDPROF_L3_PHASE(sp_schedTail);
@@ -3785,8 +3810,13 @@ int _threads_init(vm_map_t *kmap, vm_object_t *kernel)
 	if (threads_common.cycles == NULL) {
 		return -ENOMEM;
 	}
+	threads_common.timerRearm = vm_kmalloc(sizeof(*threads_common.timerRearm) * hal_cpuGetCount());
+	if (threads_common.timerRearm == NULL) {
+		return -ENOMEM;
+	}
 	for (i = 0; i < hal_cpuGetCount(); i++) {
 		threads_common.actWindow[i] = 0U;
+		threads_common.timerRearm[i] = 1U;
 		if ((syspage_schedulerConfig()->flags & (unsigned int)sFlagCommonCycle) != 0U) {
 			threads_common.cycles[i] = syspage_schedulerConfig()->cycles[0];
 		}
