@@ -28,8 +28,44 @@ static struct {
 
 	intr_handler_t wakeuph;
 	intr_handler_t timerh;
-	spinlock_t lock;
 } timer_common;
+
+
+/*
+ * imx6ull is single core - masking IRQs is enough to keep the timer IRQ handlers (timerhi,
+ * epitCr) out. A spinlock would add ldrex/strex and two barriers to every clock read and wakeup
+ * programming - the barrier on release also stalls until the EPIT write reaches the peripheral.
+ */
+_Static_assert(NUM_CPUS == 1, "timer state is protected by masking IRQs - single core only");
+
+
+static inline u32 timer_irqSave(void)
+{
+	u32 cpsr;
+
+	/* clang-format off */
+	__asm__ volatile (
+		"mrs %[cpsr], cpsr\n"
+		"cpsid if\n"
+	: [cpsr] "=r" (cpsr)
+	:
+	: "memory");
+	/* clang-format on */
+
+	return cpsr;
+}
+
+
+static inline void timer_irqRestore(u32 cpsr)
+{
+	/* clang-format off */
+	__asm__ volatile (
+		"msr cpsr_c, %[cpsr]\n"
+	:
+	: [cpsr] "r" (cpsr)
+	: "memory");
+	/* clang-format on */
+}
 
 
 /* clang-format off */
@@ -73,11 +109,10 @@ static time_t hal_timerCyc2us(time_t cyc)
 
 static time_t hal_timerGetCyc(void)
 {
-	u32 reg;
+	u32 reg, cpsr;
 	unsigned long long ret;
-	spinlock_ctx_t sc;
 
-	hal_spinlockSet(&timer_common.lock, &sc);
+	cpsr = timer_irqSave();
 	reg = *(timer_common.gpt1 + gpt_cnt);
 	ret = ((u64)timer_common.timerhi << 32) | reg;
 	/*
@@ -90,7 +125,7 @@ static time_t hal_timerGetCyc(void)
 		ret += 1ULL << 32;
 	}
 	timer_common.lastCyc = ret;
-	hal_spinlockClear(&timer_common.lock, &sc);
+	timer_irqRestore(cpsr);
 
 	return (time_t)ret;
 }
@@ -98,8 +133,7 @@ static time_t hal_timerGetCyc(void)
 
 void hal_timerSetWakeup(u32 waitUs)
 {
-	spinlock_ctx_t sc;
-	u32 cyc;
+	u32 cyc, cpsr;
 
 	if (waitUs == 0U) {
 		++waitUs;
@@ -107,14 +141,14 @@ void hal_timerSetWakeup(u32 waitUs)
 
 	cyc = waitUs * 66U;
 
-	hal_spinlockSet(&timer_common.lock, &sc);
+	cpsr = timer_irqSave();
 	/* IOVW is set: writing LR also reloads a running counter, enabling is needed only after the IRQ */
 	*(timer_common.epit1 + epit_lr) = cyc;
 	if ((timer_common.epitCr & 1U) == 0U) {
 		timer_common.epitCr |= 1U;
 		*(timer_common.epit1 + epit_cr) = timer_common.epitCr;
 	}
-	hal_spinlockClear(&timer_common.lock, &sc);
+	timer_irqRestore(cpsr);
 }
 
 
@@ -150,8 +184,6 @@ void _hal_timerInit(u32 interval)
 	timer_common.gpt1 = _pmap_halMapDevice(GPT_BASE, 0, SIZE_PAGE);
 	timer_common.timerhi = 0;
 	timer_common.lastCyc = 0;
-
-	hal_spinlockCreate(&timer_common.lock, "timer");
 
 	timer_common.wakeuph.data = NULL;
 	timer_common.wakeuph.n = TIMER_IRQ_ID;
