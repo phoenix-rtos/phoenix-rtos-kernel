@@ -1693,6 +1693,10 @@ int proc_threadSleep(time_t us)
 	spinlock_ctx_t sc;
 
 	hal_spinlockSet(&threads_common.spinlock, &sc);
+	if (us == 0) {
+		/* Yield - nothing to sleep, so no need for the clock (abs <= now) */
+		return _proc_threadSleepAbs(0, 0, &sc);
+	}
 	return _proc_threadSleep(us, _proc_gettimeRaw(), &sc);
 }
 
@@ -1735,6 +1739,14 @@ int proc_threadNanoSleep(time_t *sec, long int *nsec, int clockid, int absolute)
 
 		hal_spinlockSet(&threads_common.spinlock, &sc);
 		err = _proc_threadSleepAbs(abstime, _proc_gettimeRaw(), &sc);
+	}
+	else if (us == 0) {
+		/*
+		 * Yield (usleep(0), nanosleep() with zero time) - nothing to sleep, so no need for the
+		 * clock (abs <= now). Nothing is left unslept on -EINTR, *sec and *nsec are already 0.
+		 */
+		hal_spinlockSet(&threads_common.spinlock, &sc);
+		err = _proc_threadSleepAbs(0, 0, &sc);
 	}
 	else {
 		hal_spinlockSet(&threads_common.spinlock, &sc);
