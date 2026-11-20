@@ -23,6 +23,7 @@ static struct {
 	volatile u32 *gpt1;
 
 	volatile u32 timerhi;
+	u64 lastCyc; /* Last value returned by hal_timerGetCyc() - detects a wrap-around with the overflow IRQ still pending */
 	u32 epitCr; /* Shadow of EPIT1 CR (only the kernel modifies it) - saves a device read per wakeup programming */
 
 	intr_handler_t wakeuph;
@@ -79,9 +80,16 @@ static time_t hal_timerGetCyc(void)
 	hal_spinlockSet(&timer_common.lock, &sc);
 	reg = *(timer_common.gpt1 + gpt_cnt);
 	ret = ((u64)timer_common.timerhi << 32) | reg;
-	if (((*(timer_common.gpt1 + gpt_sr) & (1UL << 5)) != 0U) && ((reg & (1UL << 31)) == 0U)) {
+	/*
+	 * Counter wrapped but the overflow IRQ is still pending (timerhi not incremented yet) - the
+	 * result would go back in time. Detected without reading GPT SR (a slow device read on
+	 * every clock read): the clock is read far more often than the counter wraps (65 s at 66 MHz,
+	 * at least on every tick), so going back in time can only mean a pending wrap.
+	 */
+	if (ret < timer_common.lastCyc) {
 		ret += 1ULL << 32;
 	}
+	timer_common.lastCyc = ret;
 	hal_spinlockClear(&timer_common.lock, &sc);
 
 	return (time_t)ret;
@@ -141,6 +149,7 @@ void _hal_timerInit(u32 interval)
 	timer_common.epit1 = _pmap_halMapDevice(EPIT_BASE, 0, SIZE_PAGE);
 	timer_common.gpt1 = _pmap_halMapDevice(GPT_BASE, 0, SIZE_PAGE);
 	timer_common.timerhi = 0;
+	timer_common.lastCyc = 0;
 
 	hal_spinlockCreate(&timer_common.lock, "timer");
 
