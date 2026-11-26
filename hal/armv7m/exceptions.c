@@ -256,33 +256,6 @@ static int hal_cpuGetExcUserCtx(const void *kstackTop, pmap_t *pmap, cpu_context
 }
 
 
-/* Syscall entry stores only lr, pc, psr of the hw-saved frame on the kstack (all of it on IMXRT) */
-static int hal_cpuGetSyscallUserRegs(pmap_t *pmap, cpu_context_t *dst)
-{
-	const u32 *frame = (const u32 *)dst->psp;
-
-	/* LSB set for _syscallend */
-	dst->hwctx.pc &= ~1U;
-#ifndef CPU_IMXRT
-	/* lost, syscall entry reuses r12-psr slots on the user stack for arguments */
-	dst->hwctx.r12 = 0U;
-#endif
-
-	if (((dst->psp & 0x3U) != 0U) || (pmap_isAllowed(pmap, frame, 4U * sizeof(u32)) == 0)) {
-		/* r0-r3 unavailable, leave zeroed */
-		hal_memset(&dst->hwctx.r0, 0, sizeof(dst->hwctx.r0) * 4U);
-		return -EFAULT;
-	}
-
-	dst->hwctx.r0 = frame[0];
-	dst->hwctx.r1 = frame[1];
-	dst->hwctx.r2 = frame[2];
-	dst->hwctx.r3 = frame[3];
-
-	return 0;
-}
-
-
 int hal_cpuGetUserCtx(cpu_context_t *ctx, const void *kstackTop, pmap_t *pmap, cpu_context_t *dst)
 {
 	const cpu_context_t *full = (const cpu_context_t *)((const u8 *)kstackTop - sizeof(cpu_context_t));
@@ -308,19 +281,15 @@ int hal_cpuGetUserCtx(cpu_context_t *ctx, const void *kstackTop, pmap_t *pmap, c
 		return -ENODATA;
 	}
 
-	/* Syscall entry stores 0 as irq_ret. */
-	if (full->irq_ret == 0U) {
-		hal_memcpy(dst, full, sizeof(*dst));
-		return hal_cpuGetSyscallUserRegs(pmap, dst);
-	}
-
-	if (hal_cpuIsUserExcReturn(full->irq_ret) == 0) {
-		/* Interrupt entry stores EXC_RETURN as irq_ret. */
+	/* Syscall entry stores 0 as irq_ret, interrupt entry stores EXC_RETURN */
+	if ((full->irq_ret != 0U) && (hal_cpuIsUserExcReturn(full->irq_ret) == 0)) {
 		return -ENODATA;
 	}
 
-	/* Interrupt entry from userspace copies the whole hw-saved frame to the kstack */
+	/* Syscall and interrupt entry from userspace copy the whole hw-saved frame to the kstack */
 	hal_memcpy(dst, full, sizeof(*dst));
+	/* Syscall entry stores pc with Thumb bit set for _syscallend */
+	dst->hwctx.pc &= ~1U;
 
 	return 0;
 }
