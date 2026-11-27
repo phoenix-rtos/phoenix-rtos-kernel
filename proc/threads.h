@@ -62,6 +62,8 @@ typedef struct _thread_t {
 	idnode_t idlinkage;
 
 	struct _process_t *process;
+	struct _sched_window_t *ownWindow;   /* Scheduling window of the thread's partition (process is fixed for the thread's life) */
+	struct _sched_window_t *schedWindow; /* Ready queue window - ownWindow, or window 0 while kernelWindowUpgrade is set */
 	struct _thread_t *procnext;
 	struct _thread_t *procprev;
 

@@ -57,7 +57,7 @@ static thread_t *const wakeupPending = (void *)-1;
 #define NO_WAKEUP ((time_t) - 1)
 
 
-typedef struct {
+typedef struct _sched_window_t {
 	thread_t *ready[NPRIOS];
 	/*
 	 * TODO: optimize and split readyBitmask into u32/u64 bitmask table depending
@@ -70,15 +70,25 @@ typedef struct {
 } sched_window_t;
 
 
+/* Per CPU scheduler state - kept together, read on every reschedule */
+typedef struct {
+	syspage_sched_cycle_t *cycle; /* Scheduler cycle configuration */
+	sched_window_t *bgWindow;     /* Background window of the cycle (windows[cycle->bgId]) */
+	size_t actWindow;             /* Currently scheduled window */
+	unsigned int claimGen;        /* threads_common.claimGen at the last full wakeup evaluation */
+	u8 timerRearm;                /* Wakeup timer fired (or not armed yet), the next reschedule must program it */
+} sched_cpu_t;
+
+
 static struct {
 	vm_map_t *kmap;
 	spinlock_t spinlock;
 	lock_t lock;
 
-	sched_window_t **windows;       /* window 0 is for kernel threads and default partition */
-	size_t *actWindow;              /* Currently scheduled window for each CPU */
-	syspage_sched_cycle_t **cycles; /* Scheduler cycle configuration for each CPU */
-	u8 *timerRearm;                 /* Per CPU: wakeup timer fired (or not armed yet), the next reschedule must program it */
+	sched_window_t window0;   /* Window 0 - kernel threads and default partition, embedded to save an indirection */
+	sched_window_t **windows; /* windows[0] == &window0 */
+	sched_cpu_t *cpus;
+	unsigned int claimGen; /* Incremented whenever a sleepMinClaimed is dropped - a CPU may have a new wakeup to claim */
 #ifdef HAL_TIMER_WAKEUP_SHARED
 	time_t timerArmedAt; /* Absolute deadline the wakeup timer shared by all CPUs is armed for */
 #endif
@@ -239,7 +249,15 @@ static sched_window_t *proc_getSchedWindow(const process_t *process)
 /* Ready queue window of a thread - window 0 (schedulable in every window) while it holds a lock awaited from another window */
 static sched_window_t *_proc_threadSchedWindow(const thread_t *t)
 {
-	return (t->kernelWindowUpgrade != 0U) ? threads_common.windows[0] : proc_getSchedWindow(t->process);
+	return t->schedWindow;
+}
+
+
+/* Keeps the claim check skippable - see _threads_schedule() */
+static void _threads_claimDrop(sched_window_t *window)
+{
+	window->sleepMinClaimed = (unsigned int)-1;
+	++threads_common.claimGen;
 }
 
 
@@ -259,9 +277,9 @@ static time_t threads_schedWindowsCycleDuration(const syspage_sched_cycle_t *cyc
  * claimed) by _threads_schedule(), which always follows a sleeping tree change.
  * Note: sleepMin may be in the past - consumers clamp it.
  */
-static void _threads_updateWakeup(thread_t *minimum, size_t windowId)
+static void _threads_updateWakeup(thread_t *minimum, sched_window_t *window)
 {
-	threads_common.windows[windowId]->sleepMin = (minimum != NULL) ? minimum->wakeup : NO_WAKEUP;
+	window->sleepMin = (minimum != NULL) ? minimum->wakeup : NO_WAKEUP;
 }
 
 
@@ -293,16 +311,17 @@ static void _readyRemove(thread_t *t, sched_window_t *window)
 }
 
 
+/* bgWindow is never NULL, window 0 is merged in only if it isn't the background window itself */
 static unsigned int _readyMinPrioIdx(sched_window_t *fgWindow, sched_window_t *bgWindow)
 {
 	/* TODO: replace with __builtin_ctzll once GOT issues in sparc libgcc are resolved. */
 	u32 high, low;
-	u64 combinedMask = threads_common.windows[0]->readyBitmask;
-	if (fgWindow != NULL) {
-	 combinedMask |= fgWindow->readyBitmask;
+	u64 combinedMask = bgWindow->readyBitmask;
+	if (bgWindow != &threads_common.window0) {
+		combinedMask |= threads_common.window0.readyBitmask;
 	}
-	if (bgWindow != NULL) {
-		combinedMask |= bgWindow->readyBitmask;
+	if (fgWindow != NULL) {
+		combinedMask |= fgWindow->readyBitmask;
 	}
 
 	if (combinedMask == 0ULL) {
@@ -321,25 +340,23 @@ static unsigned int _readyMinPrioIdx(sched_window_t *fgWindow, sched_window_t *b
 
 static void _threads_sleepingInsert(thread_t *t, time_t timeout)
 {
-	size_t windowId = proc_getSchedWindowId(t->process);
-	sched_window_t *window = threads_common.windows[windowId];
+	sched_window_t *window = t->ownWindow;
 	thread_t *minimum = lib_treeof(thread_t, sleeplinkage, lib_rbMinimum(window->sleeping.root));
 
 	t->wakeup = timeout;
 
 	if ((minimum == NULL) || (t->wakeup < minimum->wakeup)) {
 		minimum = t;
-		window->sleepMinClaimed = (unsigned int)-1;
+		_threads_claimDrop(window);
 	}
 
 	(void)lib_rbInsert(&window->sleeping, &t->sleeplinkage);
-	_threads_updateWakeup(minimum, windowId);
+	_threads_updateWakeup(minimum, window);
 }
 
 
-static void _threads_dequeueAwakening(time_t now, size_t windowId, unsigned int cpuId)
+static void _threads_dequeueAwakening(time_t now, sched_window_t *window, unsigned int cpuId)
 {
-	sched_window_t *window = threads_common.windows[windowId];
 	thread_t *t;
 #ifdef SCHED_PROF
 	int woke = 0;
@@ -355,7 +372,7 @@ static void _threads_dequeueAwakening(time_t now, size_t windowId, unsigned int 
 	if ((window->sleepMin == NO_WAKEUP) || (window->sleepMin > now)) {
 		/* Nothing due - the claiming CPU's timer has fired, the next reschedule has to claim again */
 		if (window->sleepMinClaimed == cpuId) {
-			window->sleepMinClaimed = (unsigned int)-1;
+			_threads_claimDrop(window);
 		}
 		return;
 	}
@@ -383,9 +400,9 @@ static void _threads_dequeueAwakening(time_t now, size_t windowId, unsigned int 
 	}
 #endif
 
-	_threads_updateWakeup(t, windowId);
+	_threads_updateWakeup(t, window);
 
-	window->sleepMinClaimed = (unsigned int)-1;
+	_threads_claimDrop(window);
 }
 
 
@@ -394,24 +411,25 @@ static int threads_timeintr(unsigned int n, cpu_context_t *context, void *arg)
 	time_t now;
 	spinlock_ctx_t sc;
 	unsigned int cpuId = hal_cpuGetID();
+	sched_cpu_t *cpu = &threads_common.cpus[cpuId];
 	SCHEDPROF_DECL_T0;
 
 	(void)context;
 
 	hal_spinlockSet(&threads_common.spinlock, &sc);
 	SCHEDPROF_CNT(sc_timeintr);
-	threads_common.timerRearm[cpuId] = 1U;
+	cpu->timerRearm = 1U;
 #ifdef SCHED_PROF
 	schedprof_common.wokeFirst = -1;
 #endif
 	now = _proc_gettimeRaw();
 	SCHEDPROF_STAMP(tStaleNow);
-	if (threads_nonBackroundSchedWindows(threads_common.cycles[cpuId]) != 0) {
-		_threads_dequeueAwakening(now, threads_common.actWindow[cpuId], cpuId);
+	if (threads_nonBackroundSchedWindows(cpu->cycle) != 0) {
+		_threads_dequeueAwakening(now, threads_common.windows[cpu->actWindow], cpuId);
 	}
-	_threads_dequeueAwakening(now, threads_common.cycles[cpuId]->bgId, cpuId);
-	if (threads_common.cycles[cpuId]->bgId != 0U) {
-		_threads_dequeueAwakening(now, 0U, cpuId);
+	_threads_dequeueAwakening(now, cpu->bgWindow, cpuId);
+	if (cpu->bgWindow != &threads_common.window0) {
+		_threads_dequeueAwakening(now, &threads_common.window0, cpuId);
 	}
 
 #ifdef SCHED_PROF
@@ -420,7 +438,7 @@ static int threads_timeintr(unsigned int n, cpu_context_t *context, void *arg)
 		SCHEDPROF_ADD(sp_lateUs, now - schedprof_common.wokeFirst);
 		schedprof_common.tIrqWoke = schedprof_t0;
 	}
-	else if (threads_common.windows[threads_common.cycles[cpuId]->bgId]->sleepMin != NO_WAKEUP) {
+	else if (cpu->bgWindow->sleepMin != NO_WAKEUP) {
 		SCHEDPROF_CNT(sc_timeintrEarly);
 	}
 #endif
@@ -800,6 +818,82 @@ static int _threads_claimSleepingMin(time_t *wakeup, time_t now, sched_window_t 
 }
 
 
+/*
+ * Programs the wakeup timer for the window boundary / periodic tick (`wakeup`, relative to `now`)
+ * or an earlier sleeper this CPU can claim. `end` is the time sampled for the programming.
+ */
+static void _threads_wakeupUpdate(sched_cpu_t *cpu, unsigned int cpuId, sched_window_t *actWindow, sched_window_t *bgWindow, time_t wakeup, time_t now, time_t end)
+{
+	int tick, rearm;
+
+	/*
+	 * Set next wakeup before scheduling window finish if window other than background (0) exists.
+	 * Otherwise fall back to the periodic tick - but still claim sleepers due up to 1/8 after it
+	 * (as the tick would only fire shortly before them, costing an extra interrupt).
+	 */
+	tick = ((wakeup == NO_WAKEUP) || (wakeup > SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8)) ? 1 : 0;
+	if (tick != 0) {
+		wakeup = SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8;
+	}
+	/* Handle sleeping wakeups */
+	rearm = (int)cpu->timerRearm;
+	if (actWindow != NULL) {
+		rearm |= _threads_claimSleepingMin(&wakeup, now, actWindow, cpuId);
+	}
+	rearm |= _threads_claimSleepingMin(&wakeup, now, bgWindow, cpuId);
+	if (bgWindow != &threads_common.window0) {
+		rearm |= _threads_claimSleepingMin(&wakeup, now, &threads_common.window0, cpuId);
+	}
+	if ((tick != 0) && (wakeup == SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8)) {
+		/* No sleeper claimed (claims lower wakeup strictly below the limit) */
+		wakeup = SYSTICK_INTERVAL;
+	}
+
+	/*
+	 * With scheduling windows wakeup is relative to `now` sampled on scheduler entry - compensate
+	 * for the time spent in the scheduler since then, otherwise every wakeup is late by the
+	 * scheduler duration (no-op without windows, now == end)
+	 */
+	wakeup -= end - now;
+	if (wakeup <= 0) {
+		wakeup = 1;
+	}
+
+	/*
+	 * Program the timer only if it fired or a new wakeup was claimed. Otherwise it is still armed
+	 * for an earlier or equal deadline: claimed sleepers are unchanged, a window boundary can't
+	 * pass before the timer fires and the periodic tick may stay where it is (as before the
+	 * scheduler programmed the timer - the time slice of the selected thread ends with the tick).
+	 */
+#ifdef HAL_TIMER_WAKEUP_SHARED
+	/*
+	 * One timer for all CPUs: each CPU only knows its own deadlines (windows, claims), so keep the
+	 * earliest one armed - program only if the armed deadline passed (the timer fired, its IRQ is
+	 * delivered to all CPUs, so all of them reschedule and the earliest target wins) or this CPU
+	 * needs an earlier one. `wakeup` is relative to `end` here, the wakeup timer counts the same
+	 * clock as hal_timerGetUs(), so it can't fire before timerArmedAt.
+	 */
+	(void)rearm;
+	if ((threads_common.timerArmedAt <= end) || ((end + wakeup) < threads_common.timerArmedAt)) {
+		SCHEDPROF_SETWAKEUP((unsigned int)wakeup);
+		threads_common.timerArmedAt = end + wakeup;
+	}
+	else {
+		SCHEDPROF_CNT(sc_setwakeupSkip);
+	}
+#else
+	if (rearm != 0) {
+		SCHEDPROF_SETWAKEUP((unsigned int)wakeup);
+		cpu->timerRearm = 0U;
+	}
+	else {
+		SCHEDPROF_CNT(sc_setwakeupSkip);
+	}
+	cpu->claimGen = threads_common.claimGen;
+#endif
+}
+
+
 /* parasoft-suppress-next-line MISRAC2012-RULE_8_4 "Function is used externally within assembler code" */
 int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 {
@@ -810,13 +904,14 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	SCHEDPROF_DECL_T0;
 	SCHEDPROF_L3_DECL_PHASE;
 	unsigned int cpuId = hal_cpuGetID();
-	sched_window_t *actWindow = NULL, *bgWindow = NULL;
+	sched_cpu_t *cpu = &threads_common.cpus[cpuId];
+	sched_window_t *actWindow = NULL, *bgWindow = cpu->bgWindow;
 	time_t wakeup = NO_WAKEUP;
 	time_t now = 0, end;
 	time_t cycleStartElapsed;
-	syspage_sched_cycle_t *cycle = threads_common.cycles[cpuId];
+	syspage_sched_cycle_t *cycle = cpu->cycle;
 	int windows = threads_nonBackroundSchedWindows(cycle);
-	int preempted = 0, tick, rearm;
+	int preempted = 0;
 
 	(void)arg;
 	(void)n;
@@ -838,11 +933,9 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 		wakeup = cycle->windows[idx].stop - cycleStartElapsed;
 
 		idx = cycle->windows[idx].id;
-		threads_common.actWindow[cpuId] = idx;
+		cpu->actWindow = idx;
 		actWindow = threads_common.windows[idx];
 	}
-
-	bgWindow = threads_common.windows[cycle->bgId];
 
 	current = _proc_current();
 	threads_common.current[cpuId] = NULL;
@@ -865,14 +958,14 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 			selected = actWindow->ready[idx];
 			_readyRemove(selected, actWindow);
 		}
-		else if ((bgWindow != NULL) && (bgWindow->ready[idx] != NULL)) {
+		else if (bgWindow->ready[idx] != NULL) {
 			selected = bgWindow->ready[idx];
 			_readyRemove(selected, bgWindow);
 		}
-		else if ((cycle->bgId != 0U) && (threads_common.windows[0]->ready[idx] != NULL)) {
+		else if ((bgWindow != &threads_common.window0) && (threads_common.window0.ready[idx] != NULL)) {
 			/* kernel threads window (already checked as bgWindow if background window is 0) */
-			selected = threads_common.windows[0]->ready[idx];
-			_readyRemove(selected, threads_common.windows[0]);
+			selected = threads_common.window0.ready[idx];
+			_readyRemove(selected, &threads_common.window0);
 		}
 
 		LIB_ASSERT(selected != NULL, "empty queue marked as nonempty?");
@@ -963,69 +1056,21 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 	}
 
 	/*
-	 * Set next wakeup before scheduling window finish if window other than background (0) exists.
-	 * Otherwise fall back to the periodic tick - but still claim sleepers due up to 1/8 after it
-	 * (as the tick would only fire shortly before them, costing an extra interrupt).
+	 * Nothing to program if the timer hasn't fired and no claim was dropped since this CPU last
+	 * evaluated the wakeups: its claims and the claims of others are unchanged and every sleeper
+	 * it couldn't claim then was due after the armed deadline (which only gets closer) - the
+	 * evaluation would claim nothing and skip programming anyway. A shared timer is compared
+	 * against its armed deadline every time.
 	 */
-	tick = ((wakeup == NO_WAKEUP) || (wakeup > SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8)) ? 1 : 0;
-	if (tick != 0) {
-		wakeup = SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8;
-	}
-	/* Handle sleeping wakeups */
-	rearm = (int)threads_common.timerRearm[cpuId];
-	if (actWindow != NULL) {
-		rearm |= _threads_claimSleepingMin(&wakeup, now, actWindow, cpuId);
-	}
-	rearm |= _threads_claimSleepingMin(&wakeup, now, bgWindow, cpuId);
-	if (cycle->bgId != 0U) {
-		rearm |= _threads_claimSleepingMin(&wakeup, now, threads_common.windows[0], cpuId);
-	}
-	if ((tick != 0) && (wakeup == SYSTICK_INTERVAL + SYSTICK_INTERVAL / 8)) {
-		/* No sleeper claimed (claims lower wakeup strictly below the limit) */
-		wakeup = SYSTICK_INTERVAL;
-	}
-
-	/*
-	 * With scheduling windows wakeup is relative to `now` sampled on scheduler entry - compensate
-	 * for the time spent in the scheduler since then, otherwise every wakeup is late by the
-	 * scheduler duration (no-op without windows, now == end)
-	 */
-	wakeup -= end - now;
-	if (wakeup <= 0) {
-		wakeup = 1;
-	}
-
-	/*
-	 * Program the timer only if it fired or a new wakeup was claimed. Otherwise it is still armed
-	 * for an earlier or equal deadline: claimed sleepers are unchanged, a window boundary can't
-	 * pass before the timer fires and the periodic tick may stay where it is (as before the
-	 * scheduler programmed the timer - the time slice of the selected thread ends with the tick).
-	 */
-#ifdef HAL_TIMER_WAKEUP_SHARED
-	/*
-	 * One timer for all CPUs: each CPU only knows its own deadlines (windows, claims), so keep the
-	 * earliest one armed - program only if the armed deadline passed (the timer fired, its IRQ is
-	 * delivered to all CPUs, so all of them reschedule and the earliest target wins) or this CPU
-	 * needs an earlier one. `wakeup` is relative to `end` here, the wakeup timer counts the same
-	 * clock as hal_timerGetUs(), so it can't fire before timerArmedAt.
-	 */
-	(void)rearm;
-	if ((threads_common.timerArmedAt <= end) || ((end + wakeup) < threads_common.timerArmedAt)) {
-		SCHEDPROF_SETWAKEUP((unsigned int)wakeup);
-		threads_common.timerArmedAt = end + wakeup;
-	}
-	else {
+#ifndef HAL_TIMER_WAKEUP_SHARED
+	if ((cpu->timerRearm == 0U) && (cpu->claimGen == threads_common.claimGen)) {
 		SCHEDPROF_CNT(sc_setwakeupSkip);
 	}
-#else
-	if (rearm != 0) {
-		SCHEDPROF_SETWAKEUP((unsigned int)wakeup);
-		threads_common.timerRearm[cpuId] = 0U;
-	}
-	else {
-		SCHEDPROF_CNT(sc_setwakeupSkip);
-	}
+	else
 #endif
+	{
+		_threads_wakeupUpdate(cpu, cpuId, actWindow, bgWindow, wakeup, now, end);
+	}
 
 	/* Accounting after the timer programming - everything in between adds to wakeup lateness */
 	if (preempted != 0) {
@@ -1157,6 +1202,8 @@ int proc_threadCreate(process_t *process, startFn_t start, int *id, priority_t p
 	t->state = READY;
 	t->wakeup = 0;
 	t->process = process;
+	t->ownWindow = proc_getSchedWindow(process);
+	t->schedWindow = t->ownWindow;
 	t->parentkstack = NULL;
 	t->sigmask = sigmask;
 	t->sigpend = 0;
@@ -1237,7 +1284,7 @@ int proc_threadCreate(process_t *process, startFn_t start, int *id, priority_t p
 
 	/* Insert thread to scheduler queue */
 	_threads_waking(t, _proc_gettimeRaw());
-	_readyAdd(t, proc_getSchedWindow(process));
+	_readyAdd(t, t->schedWindow);
 
 	hal_spinlockClear(&threads_common.spinlock, &sc);
 
@@ -1370,10 +1417,12 @@ static void _proc_threadSetKernelWindowUpgrade(thread_t *thread, unsigned int ke
 	if (_proc_threadOnReadyList(thread) != 0) {
 		_readyRemove(thread, _proc_threadSchedWindow(thread));
 		thread->kernelWindowUpgrade = kernelWindowUpgrade;
+		thread->schedWindow = (kernelWindowUpgrade != 0U) ? &threads_common.window0 : thread->ownWindow;
 		_readyAdd(thread, _proc_threadSchedWindow(thread));
 	}
 	else {
 		thread->kernelWindowUpgrade = kernelWindowUpgrade;
+		thread->schedWindow = (kernelWindowUpgrade != 0U) ? &threads_common.window0 : thread->ownWindow;
 	}
 }
 
@@ -1583,7 +1632,7 @@ static void _proc_threadDequeueAt(thread_t *t, time_t now)
 	}
 
 	if (t->wakeup != 0) {
-		lib_rbRemove(&threads_common.windows[proc_getSchedWindowId(t->process)]->sleeping, &t->sleeplinkage);
+		lib_rbRemove(&t->ownWindow->sleeping, &t->sleeplinkage);
 	}
 
 	t->wakeup = 0;
@@ -2039,12 +2088,13 @@ static time_t _proc_nextWakeup(void)
 	time_t wakeup = NO_WAKEUP;
 	unsigned int actWindowIdx, window;
 	size_t windowIdx;
-	syspage_sched_cycle_t *cycle = threads_common.cycles[hal_cpuGetID()];
+	sched_cpu_t *cpu = &threads_common.cpus[hal_cpuGetID()];
+	syspage_sched_cycle_t *cycle = cpu->cycle;
 
 	now = _proc_gettimeRaw();
 
-	if (threads_common.windows[cycle->bgId]->sleepMin != NO_WAKEUP) {
-		wakeup = threads_common.windows[cycle->bgId]->sleepMin - now;
+	if (cpu->bgWindow->sleepMin != NO_WAKEUP) {
+		wakeup = cpu->bgWindow->sleepMin - now;
 		if (wakeup <= 0) {
 			wakeup = 1;
 		}
@@ -3789,10 +3839,16 @@ int _threads_init(vm_map_t *kmap, vm_object_t *kernel)
 		return -ENOMEM;
 	}
 	/* Merge windows that share a partition */
+	threads_common.claimGen = 0;
 	for (i = 0; i < cnt; i++) {
-		threads_common.windows[i] = vm_kmalloc(sizeof(sched_window_t));
-		if (threads_common.windows[i] == NULL) {
-			return -ENOMEM;
+		if (i == 0U) {
+			threads_common.windows[i] = &threads_common.window0;
+		}
+		else {
+			threads_common.windows[i] = vm_kmalloc(sizeof(sched_window_t));
+			if (threads_common.windows[i] == NULL) {
+				return -ENOMEM;
+			}
 		}
 		/* Initialize scheduler queue */
 		threads_common.windows[i]->readyBitmask = 0;
@@ -3809,6 +3865,28 @@ int _threads_init(vm_map_t *kmap, vm_object_t *kernel)
 	lib_printf("proc: Initializing thread scheduler, priorities=%u\n", NPRIOS);
 
 	hal_spinlockCreate(&threads_common.spinlock, "threads.spinlock");
+
+	/* Initialize per CPU scheduler state (before the first thread is created) */
+	/* parasoft-suppress-next-line MISRAC2012-DIR_4_7 "return value of hal_cpuGetCount() is always the same, false positive" */
+	threads_common.cpus = vm_kmalloc(sizeof(*threads_common.cpus) * ncpus);
+	if (threads_common.cpus == NULL) {
+		return -ENOMEM;
+	}
+#ifdef HAL_TIMER_WAKEUP_SHARED
+	threads_common.timerArmedAt = 0;
+#endif
+	for (i = 0; i < ncpus; i++) {
+		if ((syspage_schedulerConfig()->flags & (unsigned int)sFlagCommonCycle) != 0U) {
+			threads_common.cpus[i].cycle = syspage_schedulerConfig()->cycles[0];
+		}
+		else {
+			threads_common.cpus[i].cycle = syspage_schedulerConfig()->cycles[i];
+		}
+		threads_common.cpus[i].bgWindow = threads_common.windows[threads_common.cpus[i].cycle->bgId];
+		threads_common.cpus[i].actWindow = 0U;
+		threads_common.cpus[i].claimGen = threads_common.claimGen;
+		threads_common.cpus[i].timerRearm = 1U;
+	}
 
 	/* Allocate and initialize current threads array */
 	/* parasoft-suppress-next-line MISRAC2012-DIR_4_7 "return value of hal_cpuGetCount() is always the same, false positive" */
@@ -3834,33 +3912,6 @@ int _threads_init(vm_map_t *kmap, vm_object_t *kernel)
 	for (i = 0; i < ncpus; i++) {
 		threads_common.current[i] = NULL;
 		(void)proc_threadCreate(NULL, threads_idlethr, NULL, MAX_PRIO, (size_t)SIZE_KSTACK, NULL, 0, 0, NULL);
-	}
-
-	/* Initialize structures for scheduler windows switching */
-	threads_common.actWindow = vm_kmalloc(sizeof(*threads_common.actWindow) * hal_cpuGetCount());
-	if (threads_common.actWindow == NULL) {
-		return -ENOMEM;
-	}
-	threads_common.cycles = vm_kmalloc(sizeof(*threads_common.cycles) * hal_cpuGetCount());
-	if (threads_common.cycles == NULL) {
-		return -ENOMEM;
-	}
-	threads_common.timerRearm = vm_kmalloc(sizeof(*threads_common.timerRearm) * hal_cpuGetCount());
-	if (threads_common.timerRearm == NULL) {
-		return -ENOMEM;
-	}
-#ifdef HAL_TIMER_WAKEUP_SHARED
-	threads_common.timerArmedAt = 0;
-#endif
-	for (i = 0; i < hal_cpuGetCount(); i++) {
-		threads_common.actWindow[i] = 0U;
-		threads_common.timerRearm[i] = 1U;
-		if ((syspage_schedulerConfig()->flags & (unsigned int)sFlagCommonCycle) != 0U) {
-			threads_common.cycles[i] = syspage_schedulerConfig()->cycles[0];
-		}
-		else {
-			threads_common.cycles[i] = syspage_schedulerConfig()->cycles[i];
-		}
 	}
 
 	/* Install scheduler on clock interrupt */

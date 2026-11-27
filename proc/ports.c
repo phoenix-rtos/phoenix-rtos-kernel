@@ -201,38 +201,6 @@ void proc_portsDestroy(process_t *proc)
 }
 
 
-static int msg_isNamedPortAllowed(unsigned int allowMask, process_t *process)
-{
-	if ((process == NULL) || (process->partition == NULL) ||
-			((allowMask & (1UL << process->partition->config->id)) != 0U)) {
-		return 1;
-	}
-	return 0;
-}
-
-
-static int msg_isOwnerAllowed(process_t *owner, process_t *process)
-{
-	if ((owner == NULL) || (process == NULL) ||
-			(process->partition == NULL) || (owner->partition == NULL) ||
-			((owner->partition == process->partition))) {
-		return 1;
-	}
-	return 0;
-}
-
-
-int proc_isPortAllowed(port_t *port, process_t *process, int isRecv)
-{
-	unsigned int allowMask;
-	if (port->namedPort != NULL) {
-		allowMask = isRecv != 0 ? port->namedPort->recvMask : port->namedPort->sendMask;
-		return msg_isNamedPortAllowed(allowMask, process) != 0 ? 1 : 0;
-	}
-	return msg_isOwnerAllowed(port->owner, process) != 0 ? 1 : 0;
-}
-
-
 void _port_init(void)
 {
 	syspage_named_port_t *port;

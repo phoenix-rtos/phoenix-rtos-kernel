@@ -64,7 +64,22 @@ msg_rid_t proc_portRidAlloc(port_t *p, kmsg_t *kmsg);
 kmsg_t *proc_portRidGet(port_t *p, msg_rid_t rid);
 
 
-int proc_isPortAllowed(port_t *port, process_t *process, int isRecv);
+/* Inline - checked on every message send and receive */
+static inline int proc_isPortAllowed(const port_t *port, const process_t *process, int isRecv)
+{
+	unsigned int allowMask;
+
+	if ((process == NULL) || (process->partition == NULL)) {
+		return 1;
+	}
+
+	if (port->namedPort != NULL) {
+		allowMask = (isRecv != 0) ? port->namedPort->recvMask : port->namedPort->sendMask;
+		return ((allowMask & (1UL << process->partition->config->id)) != 0U) ? 1 : 0;
+	}
+
+	return ((port->owner == NULL) || (port->owner->partition == NULL) || (port->owner->partition == process->partition)) ? 1 : 0;
+}
 
 
 void _port_init(void);
