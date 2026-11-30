@@ -32,6 +32,8 @@
 #define SIZE_USTACK (3U * SIZE_PAGE)
 #endif
 
+#define PLATFORM_MIN_USTACK 128U
+
 #ifndef SIZE_KSTACK
 #define SIZE_KSTACK (4U * SIZE_PAGE)
 #endif

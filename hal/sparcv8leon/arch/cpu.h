@@ -42,6 +42,8 @@
 
 #endif
 
+#define PLATFORM_MIN_USTACK 176U
+
 #define HAL_TLS_VARIANT 2
 #define HAL_TLS_TCBSZ   0U
 #define HAL_TLS_ARM_M   0

@@ -824,6 +824,10 @@ static int process_load(process_t *process, vm_object_t *o, off_t base, size_t s
 		return err;
 	}
 
+	if (ustacksz < MIN_SIZE_USTACK) {
+		return -EINVAL;
+	}
+
 	err = process_tlsAssign(process, &tlsNew);
 	if (err < 0) {
 		return err;
@@ -1080,6 +1084,10 @@ static int process_load(process_t *process, vm_object_t *o, off_t base, size_t s
 		}
 
 		tlsNew.p_addr = (ptr_t)relptr;
+	}
+
+	if (stacksz < MIN_SIZE_USTACK) {
+		return -EINVAL;
 	}
 
 	err = process_tlsAssign(process, &tlsNew);
