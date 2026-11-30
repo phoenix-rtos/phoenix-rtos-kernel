@@ -99,12 +99,6 @@ void port_put(port_t *p, int destroy)
 	lib_idtreeRemove(&port_common.tree, &p->linkage);
 	(void)proc_lockClear(&port_common.port_lock);
 
-	(void)proc_lockSet(&p->owner->lock);
-	if (p->next != NULL) {
-		LIST_REMOVE(&p->owner->ports, p);
-	}
-	(void)proc_lockClear(&p->owner->lock);
-
 	(void)proc_lockDone(&p->lock);
 	hal_spinlockDestroy(&p->spinlock);
 	vm_kfree(p);
@@ -138,7 +132,8 @@ int proc_portCreate(u32 *id)
 	port->threads = NULL;
 	port->current = NULL;
 	port->refs = 1;
-	port->closed = 0;
+	/* keeping port closed until securing process'es lock */
+	port->closed = (proc == NULL) ? 0 : 1;
 
 	*id = (u32)port->linkage.id;
 	port->owner = proc;
@@ -147,6 +142,7 @@ int proc_portCreate(u32 *id)
 	if (proc != NULL) {
 		(void)proc_lockSet(&proc->lock);
 		LIST_ADD((&proc->ports), port);
+		port->closed = 0;
 		(void)proc_lockClear(&proc->lock);
 	}
 
@@ -164,13 +160,23 @@ void proc_portDestroy(u32 port)
 		return;
 	}
 
-	if ((p->closed != 0) || ((proc != NULL) && (p->owner != proc))) {
+	if (proc == NULL) {
+		port_put(p, 0);
+		return;
+	}
+
+	(void)proc_lockSet(&proc->lock);
+
+	if ((p->closed != 0) || (p->owner != proc)) {
 		port_put(p, 0);
 	}
 	else {
+		LIST_REMOVE(&proc->ports, p);
 		port_put(p, 0);
 		port_put(p, 1);
 	}
+
+	(void)proc_lockClear(&proc->lock);
 }
 
 
