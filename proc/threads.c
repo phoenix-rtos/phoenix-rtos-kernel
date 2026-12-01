@@ -1549,12 +1549,32 @@ void proc_threadBroadcastYield(thread_t **queue)
 }
 
 
+static thread_t *proc_tidBelongs(thread_t **list, int tid)
+{
+	thread_t *thread, *firstThread;
+
+	thread = *list;
+	firstThread = *list;
+
+	if (firstThread != NULL) {
+		do {
+			if (proc_getTid(thread) == tid) {
+				return thread;
+			}
+			thread = thread->procnext;
+		} while (thread != NULL && thread != firstThread);
+	}
+
+	return NULL;
+}
+
+
 int proc_join(int tid, time_t timeout)
 {
-	int err = EOK, found = 0, id = 0;
+	int err = EOK, id = 0;
 	thread_t *current;
 	process_t *process;
-	thread_t *ghost, *firstGhost;
+	thread_t *ghost, *thread;
 	spinlock_ctx_t sc;
 	time_t now, abstimeout;
 
@@ -1572,44 +1592,28 @@ int proc_join(int tid, time_t timeout)
 	}
 
 	process = current->process;
-	ghost = process->ghosts;
-	firstGhost = process->ghosts;
 
 	abstimeout = (timeout == 0) ? 0 : now + timeout;
 
 	if (tid >= 0) {
 		do {
-			if (firstGhost != NULL) {
-				do {
-					if (proc_getTid(ghost) == tid) {
-						found = 1;
-						break;
-					}
-					else {
-						ghost = ghost->procnext;
-					}
-				} while (ghost != NULL && ghost != firstGhost);
-			}
-			if (found == 1) {
+			ghost = proc_tidBelongs(&process->ghosts, tid);
+			if (ghost != NULL) {
 				break;
 			}
-			else {
-				err = _proc_threadWait(&process->reaper, abstimeout, &sc);
-				if (err == 0) {
-					firstGhost = process->ghosts;
-					ghost = firstGhost;
-				}
-			}
-		} while (err != -ETIME && err != -EINTR);
 
-		/* the loop could have ended without a match (e.g. on timeout) with
-		 * ghost still pointing to a list element - don't reap it */
-		if (found == 0) {
-			ghost = NULL;
-		}
+			/* check if the thread even exists in the current process */
+			thread = proc_tidBelongs(&process->threads, tid);
+			if (thread == NULL) {
+				err = -ESRCH;
+				break;
+			}
+
+			err = _proc_threadWait(&process->reaper, abstimeout, &sc);
+		} while (err != -ETIME && err != -EINTR);
 	}
 	else {
-		/* compatibility with existing code */
+		/* compatibility with existing code - try to join any thread */
 		while (process->ghosts == NULL) {
 			err = _proc_threadWait(&process->reaper, abstimeout, &sc);
 			if (err == -EINTR || err == -ETIME) {
