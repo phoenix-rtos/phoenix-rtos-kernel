@@ -39,6 +39,10 @@ enum { pxBufferedPipe,
 
 #define F_SEEKABLE(type) ((type) == ftRegular)
 
+#define FD_OPENING ((unsigned int)1UL << 31)
+
+#define FD_ISOPEN(p, fd) (((p)->fds[(fd)].file != NULL) && (((p)->fds[(fd)].flags & FD_OPENING) == 0U))
+
 
 typedef struct {
 	oid_t ln;

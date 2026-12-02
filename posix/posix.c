@@ -166,7 +166,7 @@ int posix_getOpenFile(int fd, open_file_t **f)
 	}
 
 	(void)proc_lockSet(&p->lock);
-	if ((fd < 0) || (fd >= p->fdsz) || (p->fds[fd].file == NULL)) {
+	if ((fd < 0) || (fd >= p->fdsz) || !FD_ISOPEN(p, fd)) {
 		(void)proc_lockClear(&p->lock);
 		pinfo_put(p);
 		return -EBADF;
@@ -385,6 +385,16 @@ int posix_clone(int ppid)
 		hal_memcpy(p->fds, pp->fds, (size_t)pp->fdsz * sizeof(fildes_t));
 
 		for (i = 0; i < p->fdsz; ++i) {
+			if ((p->fds[i].flags & FD_OPENING) != 0U) {
+				/*
+				 * Another thread is still opening the fd. It's unsafe to be inherited as
+				 * it may fail and be freed.
+				 */
+				p->fds[i].file = NULL;
+				p->fds[i].flags = 0U;
+				continue;
+			}
+
 			f = p->fds[i].file;
 			if (f != NULL) {
 				(void)proc_lockSet(&f->lock);
@@ -645,8 +655,11 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 			break;
 		}
 
-		p->fds[fd].file = f;
+		hal_memset(f, 0, sizeof(*f));
 		(void)proc_lockInit(&f->lock, &proc_lockAttrDefault, "posix.file");
+		f->refs = 1;
+		p->fds[fd].file = f;
+		p->fds[fd].flags = FD_OPENING;
 		(void)proc_lockClear(&p->lock);
 
 		do {
@@ -703,10 +716,6 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 				break;
 			}
 
-			(void)proc_lockSet(&p->lock);
-			p->fds[fd].flags = ((unsigned int)oflag & O_CLOEXEC) != 0U ? FD_CLOEXEC : 0U;
-			(void)proc_lockClear(&p->lock);
-
 			if (err == 0) {
 				hal_memcpy(&f->oid, &oid, sizeof(oid));
 			}
@@ -717,8 +726,6 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 			}
 
 			hal_memcpy(&f->ln, &ln, sizeof(ln));
-
-			f->refs = 1;
 
 			/* TODO: check for other types */
 			if (oid.port == pipesrv.port && proc_size(f->oid) < 0) {
@@ -737,6 +744,10 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 
 			f->status = (unsigned int)oflag & ~(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
 
+			(void)proc_lockSet(&p->lock);
+			p->fds[fd].flags = ((unsigned int)oflag & O_CLOEXEC) != 0U ? FD_CLOEXEC : 0U;
+			(void)proc_lockClear(&p->lock);
+
 			pinfo_put(p);
 			return fd;
 		} while (0);
@@ -749,6 +760,7 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 
 		(void)proc_lockSet(&p->lock);
 		p->fds[fd].file = NULL;
+		p->fds[fd].flags = 0U;
 		(void)proc_lockDone(&f->lock);
 		vm_kfree(f);
 
@@ -779,7 +791,7 @@ int posix_close(int fildes)
 			break;
 		}
 
-		if (p->fds[fildes].file == NULL) {
+		if (!FD_ISOPEN(p, fildes)) {
 			break;
 		}
 
@@ -972,7 +984,7 @@ int posix_dup(int fildes)
 			break;
 		}
 
-		if (p->fds[fildes].file == NULL) {
+		if (!FD_ISOPEN(p, fildes)) {
 			err = -EBADF;
 			break;
 		}
@@ -1014,7 +1026,7 @@ static int _posix_dup2(process_info_t *p, int fildes, int fildes2)
 		return -EBADF;
 	}
 
-	if (p->fds[fildes].file == NULL) {
+	if (!FD_ISOPEN(p, fildes)) {
 		return -EBADF;
 	}
 
@@ -1030,6 +1042,10 @@ static int _posix_dup2(process_info_t *p, int fildes, int fildes2)
 		if (nfd2 != fildes2) {
 			return -EFAULT;
 		}
+	}
+
+	if ((p->fds[fildes2].flags & FD_OPENING) != 0U) {
+		return -EBUSY;
 	}
 
 	f = p->fds[fildes].file;
@@ -1626,8 +1642,8 @@ static int posix_fcntlSetFd(int fd, unsigned int flags)
 		return -EBADF;
 	}
 
-	if (p->fds[fd].file != NULL) {
-		p->fds[fd].flags = flags;
+	if (FD_ISOPEN(p, fd)) {
+		p->fds[fd].flags = flags & ~FD_OPENING;
 	}
 	else {
 		err = -EBADF;
@@ -1655,7 +1671,7 @@ static int posix_fcntlGetFd(int fd)
 		return -EBADF;
 	}
 
-	if (p->fds[fd].file != NULL) {
+	if (FD_ISOPEN(p, fd)) {
 		err = (int)p->fds[fd].flags;
 	}
 	else {
