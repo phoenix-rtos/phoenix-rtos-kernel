@@ -139,10 +139,14 @@ static void posix_putUnusedFile(process_info_t *p, int fd)
 {
 	open_file_t *f;
 
+	(void)proc_lockSet(&p->lock);
 	f = p->fds[fd].file;
+	p->fds[fd].file = NULL;
+	p->fds[fd].flags = 0U;
+	(void)proc_lockClear(&p->lock);
+
 	(void)proc_lockDone(&f->lock);
 	vm_kfree(f);
-	p->fds[fd].file = NULL;
 }
 
 
@@ -156,7 +160,7 @@ int posix_getOpenFile(int fd, open_file_t **f)
 	}
 
 	(void)proc_lockSet(&p->lock);
-	if ((fd < 0) || (fd >= p->fdsz) || (p->fds[fd].file == NULL)) {
+	if ((fd < 0) || (fd >= p->fdsz) || !F_IS_OPEN(p, fd)) {
 		(void)proc_lockClear(&p->lock);
 		pinfo_put(p);
 		return -EBADF;
@@ -213,7 +217,11 @@ static int _posix_allocfd(process_info_t *p, int fd)
 }
 
 
-int posix_newFile(process_info_t *p, int fd)
+/*
+ * WARN: Marks file as half-opened (FD_OPENING). Must be published with
+ * posix_publishFile() to become a visible fd via F_IS_OPEN().
+ */
+static int posix_newFile(process_info_t *p, int fd, open_file_t **fp)
 {
 	open_file_t *f;
 
@@ -231,14 +239,30 @@ int posix_newFile(process_info_t *p, int fd)
 		return -EMFILE;
 	}
 
-	p->fds[fd].file = f;
-
 	hal_memset(f, 0, sizeof(open_file_t));
-	f->refs = 1;
-	f->offset = 0;
 	(void)proc_lockInit(&f->lock, &proc_lockAttrDefault, "posix.file");
+	f->refs = 1;
+	p->fds[fd].file = f;
+	p->fds[fd].flags = FD_OPENING;
 	(void)proc_lockClear(&p->lock);
+
+	*fp = f;
+
 	return fd;
+}
+
+
+static void _posix_publishFile(process_info_t *p, int fd, unsigned int cloexec)
+{
+	p->fds[fd].flags = cloexec != 0U ? FD_CLOEXEC : 0U;
+}
+
+
+static void posix_publishFile(process_info_t *p, int fd, unsigned int cloexec)
+{
+	(void)proc_lockSet(&p->lock);
+	_posix_publishFile(p, fd, cloexec);
+	(void)proc_lockClear(&p->lock);
 }
 
 
@@ -377,9 +401,19 @@ int posix_clone(int ppid)
 		for (i = 0; i < p->fdsz; ++i) {
 			f = p->fds[i].file;
 			if (f != NULL) {
-				(void)proc_lockSet(&f->lock);
-				++f->refs;
-				(void)proc_lockClear(&f->lock);
+				if ((p->fds[i].flags & FD_OPENING) != 0U) {
+					/*
+					 * The fd was not fully created at the time of copying the fd table
+					 * and should not be inherited.
+					 */
+					p->fds[i].file = NULL;
+					p->fds[i].flags = 0U;
+				}
+				else {
+					(void)proc_lockSet(&f->lock);
+					++f->refs;
+					(void)proc_lockClear(&f->lock);
+				}
 			}
 		}
 	}
@@ -450,9 +484,10 @@ int posix_exec(void)
 
 	(void)proc_lockSet(&p->lock);
 	for (fd = 0; fd < p->fdsz; ++fd) {
-		if ((p->fds[fd].file != NULL) && ((p->fds[fd].flags & FD_CLOEXEC) != 0U)) {
+		if ((F_IS_OPEN(p, fd)) && ((p->fds[fd].flags & FD_CLOEXEC) != 0U)) {
 			(void)posix_fileDeref(p->fds[fd].file);
 			p->fds[fd].file = NULL;
+			p->fds[fd].flags = 0U;
 		}
 	}
 	(void)proc_lockClear(&p->lock);
@@ -620,132 +655,109 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 
 	hal_memset(&dev, 0, sizeof(oid_t));
 
-	(void)proc_lockSet(&p->lock);
+	fd = posix_newFile(p, fd, &f);
+	if (fd < 0) {
+		pinfo_put(p);
+		return fd;
+	}
 
 	do {
-		fd = _posix_allocfd(p, fd);
-		if (fd < 0) {
-			err = -EMFILE;
-			break;
-		}
+		if (((unsigned int)oflag & O_CREAT) != 0U) {
+			GETFROMSTACK(ustack, mode_t, mode, 2U);
 
-		f = vm_kmalloc(sizeof(open_file_t));
-		if (f == NULL) {
-			err = -ENOMEM;
-			break;
-		}
-
-		p->fds[fd].file = f;
-		(void)proc_lockInit(&f->lock, &proc_lockAttrDefault, "posix.file");
-		(void)proc_lockClear(&p->lock);
-
-		do {
-			if (((unsigned int)oflag & O_CREAT) != 0U) {
-				GETFROMSTACK(ustack, mode_t, mode, 2U);
-
-				err = posix_create(filename, 1 /* otFile */, mode | S_IFREG, dev, &oid);
-				if (err == -EEXIST) {
-					if (((unsigned int)oflag & O_EXCL) != 0U) {
-						break;
-					}
-
-					/*
-					 * FIXME: this is race-y as between posix_create and proc_lookup
-					 * the existing file might have been removed. The mtCreate message
-					 * should probably be able to fail but still provide the existing
-					 * file's oid so that we can work with it later when we don't care
-					 * if the file was created or not and just want the oid (O_CREAT
-					 * without O_EXCL).
-					 */
-					err = proc_lookup(filename, &ln, &oid);
-					if (err < 0) {
-						break;
-					}
-				}
-				else if (err < 0) {
+			err = posix_create(filename, 1 /* otFile */, mode | S_IFREG, dev, &oid);
+			if (err == -EEXIST) {
+				if (((unsigned int)oflag & O_EXCL) != 0U) {
 					break;
 				}
-				else {
-					created = 1;
-					hal_memcpy(&ln, &oid, sizeof(oid_t));
-				}
-			}
-			else {
+
+				/*
+				 * FIXME: this is race-y as between posix_create and proc_lookup
+				 * the existing file might have been removed. The mtCreate message
+				 * should probably be able to fail but still provide the existing
+				 * file's oid so that we can work with it later when we don't care
+				 * if the file was created or not and just want the oid (O_CREAT
+				 * without O_EXCL).
+				 */
 				err = proc_lookup(filename, &ln, &oid);
 				if (err < 0) {
 					break;
 				}
 			}
-
-			if (oid.port == USOCKET_PORT) {
-				/*
-				 * A descriptor for a socket file would not own the socket, and
-				 * close() cannot tell it apart from the owning one: it would run
-				 * usocket_close() and destroy a socket that belongs to somebody
-				 * else. Refuse it, as Linux does.
-				 */
-				err = -ENXIO;
+			else if (err < 0) {
 				break;
 			}
-
-			err = proc_open(oid, (unsigned int)oflag);
+			else {
+				created = 1;
+				hal_memcpy(&ln, &oid, sizeof(oid_t));
+			}
+		}
+		else {
+			err = proc_lookup(filename, &ln, &oid);
 			if (err < 0) {
 				break;
 			}
-
-			(void)proc_lockSet(&p->lock);
-			p->fds[fd].flags = ((unsigned int)oflag & O_CLOEXEC) != 0U ? FD_CLOEXEC : 0U;
-			(void)proc_lockClear(&p->lock);
-
-			if (err == 0) {
-				hal_memcpy(&f->oid, &oid, sizeof(oid));
-			}
-			else {
-				/* multiplexer, e.g. /dev/ptmx */
-				f->oid.port = oid.port;
-				f->oid.id = (unsigned int)err;
-			}
-
-			hal_memcpy(&f->ln, &ln, sizeof(ln));
-
-			f->refs = 1;
-
-			/* TODO: check for other types */
-			if (oid.port == pipesrv.port && proc_size(f->oid) < 0) {
-				/* FIXME: replace this hacky solution with proper device driver recognition */
-				f->type = ftPipe;
-			}
-			else {
-				f->type = ftRegular;
-			}
-
-			f->offset = 0;
-
-			if (((unsigned int)oflag & O_TRUNC) != 0U) {
-				(void)posix_truncate(&f->oid, 0);
-			}
-
-			f->status = (unsigned int)oflag & ~(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
-
-			pinfo_put(p);
-			return fd;
-		} while (0);
-
-		if (created != 0) {
-			/* file was created in the filesystem - we should unlink it now */
-			(void)posix_unlink(filename);
-			(void)proc_destroy(oid.port, oid);
 		}
 
-		(void)proc_lockSet(&p->lock);
-		p->fds[fd].file = NULL;
-		(void)proc_lockDone(&f->lock);
-		vm_kfree(f);
+		if (oid.port == USOCKET_PORT) {
+			/*
+			 * A descriptor for a socket file would not own the socket, and
+			 * close() cannot tell it apart from the owning one: it would run
+			 * usocket_close() and destroy a socket that belongs to somebody
+			 * else. Refuse it, as Linux does.
+			 */
+			err = -ENXIO;
+			break;
+		}
 
+		err = proc_open(oid, (unsigned int)oflag);
+		if (err < 0) {
+			break;
+		}
+
+		if (err == 0) {
+			hal_memcpy(&f->oid, &oid, sizeof(oid));
+		}
+		else {
+			/* multiplexer, e.g. /dev/ptmx */
+			f->oid.port = oid.port;
+			f->oid.id = (unsigned int)err;
+		}
+
+		hal_memcpy(&f->ln, &ln, sizeof(ln));
+
+		/* TODO: check for other types */
+		if (oid.port == pipesrv.port && proc_size(f->oid) < 0) {
+			/* FIXME: replace this hacky solution with proper device driver recognition */
+			f->type = ftPipe;
+		}
+		else {
+			f->type = ftRegular;
+		}
+
+		f->offset = 0;
+
+		if (((unsigned int)oflag & O_TRUNC) != 0U) {
+			(void)posix_truncate(&f->oid, 0);
+		}
+
+		f->status = (unsigned int)oflag & ~(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
+
+		posix_publishFile(p, fd, (unsigned int)oflag & O_CLOEXEC);
+		pinfo_put(p);
+
+		return fd;
 	} while (0);
 
-	(void)proc_lockClear(&p->lock);
+	if (created != 0) {
+		/* file was created in the filesystem - we should unlink it now */
+		(void)posix_unlink(filename);
+		(void)proc_destroy(oid.port, oid);
+	}
+
+	posix_putUnusedFile(p, fd);
 	pinfo_put(p);
+
 	return err;
 }
 
@@ -769,12 +781,13 @@ int posix_close(int fildes)
 			break;
 		}
 
-		if (p->fds[fildes].file == NULL) {
+		if (!F_IS_OPEN(p, fildes)) {
 			break;
 		}
 
 		f = p->fds[fildes].file;
 		p->fds[fildes].file = NULL;
+		p->fds[fildes].flags = 0U;
 		(void)proc_lockClear(&p->lock);
 
 		pinfo_put(p);
@@ -962,7 +975,7 @@ int posix_dup(int fildes)
 			break;
 		}
 
-		if (p->fds[fildes].file == NULL) {
+		if (!F_IS_OPEN(p, fildes)) {
 			err = -EBADF;
 			break;
 		}
@@ -1004,7 +1017,7 @@ static int _posix_dup2(process_info_t *p, int fildes, int fildes2)
 		return -EBADF;
 	}
 
-	if (p->fds[fildes].file == NULL) {
+	if (!F_IS_OPEN(p, fildes)) {
 		return -EBADF;
 	}
 
@@ -1020,6 +1033,12 @@ static int _posix_dup2(process_info_t *p, int fildes, int fildes2)
 		if (nfd2 != fildes2) {
 			return -EFAULT;
 		}
+	}
+	else if ((p->fds[fildes2].file != NULL) && ((p->fds[fildes2].flags & FD_OPENING) != 0U)) {
+		return -EBUSY;
+	}
+	else {
+		/* Nothing to do */
 	}
 
 	f = p->fds[fildes].file;
@@ -1616,7 +1635,7 @@ static int posix_fcntlSetFd(int fd, unsigned int flags)
 		return -EBADF;
 	}
 
-	if (p->fds[fd].file != NULL) {
+	if (F_IS_OPEN(p, fd)) {
 		p->fds[fd].flags = flags & FD_CLOEXEC;
 	}
 	else {
@@ -1645,7 +1664,7 @@ static int posix_fcntlGetFd(int fd)
 		return -EBADF;
 	}
 
-	if (p->fds[fd].file != NULL) {
+	if (F_IS_OPEN(p, fd)) {
 		err = (int)p->fds[fd].flags;
 	}
 	else {
@@ -1867,6 +1886,7 @@ int posix_socket(int domain, int type, int protocol)
 	TRACE("socket(%d, %d, %d)", domain, type, protocol);
 
 	process_info_t *p;
+	open_file_t *f;
 	usocket_t *sock;
 	int err, fd;
 
@@ -1875,20 +1895,20 @@ int posix_socket(int domain, int type, int protocol)
 		return -1;
 	}
 
-	fd = posix_newFile(p, 0);
+	fd = posix_newFile(p, 0, &f);
 	if (fd < 0) {
 		pinfo_put(p);
-		return -EMFILE;
+		return fd;
 	}
 
 	switch (domain) {
 		case AF_UNIX:
 			err = usocket_socket(domain, (unsigned int)type, protocol, &sock);
 			if (err == 0) {
-				p->fds[fd].file->type = ftUnixSocket;
-				p->fds[fd].file->sock = sock;
-				p->fds[fd].file->oid.port = USOCKET_PORT;
-				p->fds[fd].file->oid.id = 0U;
+				f->type = ftUnixSocket;
+				f->sock = sock;
+				f->oid.port = USOCKET_PORT;
+				f->oid.id = 0U;
 			}
 			break;
 		case AF_INET:
@@ -1897,9 +1917,9 @@ int posix_socket(int domain, int type, int protocol)
 		case AF_PACKET:
 			err = inet_socket(domain, type, protocol);
 			if (err >= 0) {
-				p->fds[fd].file->type = ftInetSocket;
-				p->fds[fd].file->oid.port = (unsigned int)err;
-				p->fds[fd].file->oid.id = 0U;
+				f->type = ftInetSocket;
+				f->oid.port = (unsigned int)err;
+				f->oid.id = 0U;
 			}
 			break;
 		default:
@@ -1913,9 +1933,7 @@ int posix_socket(int domain, int type, int protocol)
 		return err;
 	}
 
-	if (((unsigned int)type & SOCK_CLOEXEC) != 0U) {
-		p->fds[fd].flags = FD_CLOEXEC;
-	}
+	posix_publishFile(p, fd, (unsigned int)type & SOCK_CLOEXEC);
 
 	pinfo_put(p);
 	return fd;
@@ -1927,7 +1945,9 @@ int posix_socketpair(int domain, int type, int protocol, int sv[2])
 	TRACE("socketpair(%d, %d, %d, %p)", domain, type, protocol, sv);
 
 	process_info_t *p;
+	open_file_t *f[2];
 	usocket_t *s[2];
+	unsigned int cloexec;
 	int err;
 
 	p = pinfo_find(process_getPid(proc_current()->process));
@@ -1939,34 +1959,35 @@ int posix_socketpair(int domain, int type, int protocol, int sv[2])
 		return -EAFNOSUPPORT;
 	}
 
-	sv[0] = posix_newFile(p, 0);
+	sv[0] = posix_newFile(p, 0, &f[0]);
 	if (sv[0] < 0) {
 		pinfo_put(p);
-		return -EMFILE;
+		return sv[0];
 	}
 
-	sv[1] = posix_newFile(p, 0);
+	sv[1] = posix_newFile(p, 0, &f[1]);
 	if (sv[1] < 0) {
 		posix_putUnusedFile(p, sv[0]);
 		pinfo_put(p);
-		return -EMFILE;
+		return sv[1];
 	}
 
 	err = usocket_socketpair(domain, (unsigned int)type, protocol, s);
 	if (err == 0) {
-		p->fds[sv[0]].file->type = ftUnixSocket;
-		p->fds[sv[1]].file->type = ftUnixSocket;
-		p->fds[sv[0]].file->sock = s[0];
-		p->fds[sv[1]].file->sock = s[1];
-		p->fds[sv[0]].file->oid.port = USOCKET_PORT;
-		p->fds[sv[1]].file->oid.port = USOCKET_PORT;
-		p->fds[sv[0]].file->oid.id = 0U;
-		p->fds[sv[1]].file->oid.id = 0U;
+		f[0]->type = ftUnixSocket;
+		f[1]->type = ftUnixSocket;
+		f[0]->sock = s[0];
+		f[1]->sock = s[1];
+		f[0]->oid.port = USOCKET_PORT;
+		f[1]->oid.port = USOCKET_PORT;
+		f[0]->oid.id = 0U;
+		f[1]->oid.id = 0U;
 
-		if (((unsigned int)type & SOCK_CLOEXEC) != 0U) {
-			p->fds[sv[0]].flags = FD_CLOEXEC;
-			p->fds[sv[1]].flags = FD_CLOEXEC;
-		}
+		cloexec = (unsigned int)type & SOCK_CLOEXEC;
+		(void)proc_lockSet(&p->lock);
+		_posix_publishFile(p, sv[0], cloexec);
+		_posix_publishFile(p, sv[1], cloexec);
+		(void)proc_lockClear(&p->lock);
 	}
 	else {
 		posix_putUnusedFile(p, sv[1]);
@@ -1983,7 +2004,7 @@ int posix_accept4(int socket, struct sockaddr *address, socklen_t *address_len, 
 	TRACE("accept4(%d, %s, %d)", socket, address == NULL ? NULL : address->sa_data, flags);
 
 	process_info_t *p;
-	open_file_t *f;
+	open_file_t *f, *nf;
 	usocket_t *s;
 	int err, fd;
 
@@ -1992,10 +2013,10 @@ int posix_accept4(int socket, struct sockaddr *address, socklen_t *address_len, 
 		return -1;
 	}
 
-	fd = posix_newFile(p, 0);
+	fd = posix_newFile(p, 0, &nf);
 	if (fd < 0) {
 		pinfo_put(p);
-		return -EMFILE;
+		return fd;
 	}
 
 	err = posix_getOpenFile(socket, &f);
@@ -2004,18 +2025,18 @@ int posix_accept4(int socket, struct sockaddr *address, socklen_t *address_len, 
 			case ftInetSocket:
 				err = inet_accept4(f->oid.port, address, address_len, (unsigned int)flags);
 				if (err >= 0) {
-					p->fds[fd].file->type = ftInetSocket;
-					p->fds[fd].file->oid.port = (unsigned int)err;
-					p->fds[fd].file->oid.id = 0;
+					nf->type = ftInetSocket;
+					nf->oid.port = (unsigned int)err;
+					nf->oid.id = 0U;
 				}
 				break;
 			case ftUnixSocket:
 				err = usocket_accept4(f->sock, address, address_len, (unsigned int)flags, &s);
 				if (err == 0) {
-					p->fds[fd].file->type = ftUnixSocket;
-					p->fds[fd].file->sock = s;
-					p->fds[fd].file->oid.port = USOCKET_PORT;
-					p->fds[fd].file->oid.id = 0U;
+					nf->type = ftUnixSocket;
+					nf->sock = s;
+					nf->oid.port = USOCKET_PORT;
+					nf->oid.id = 0U;
 				}
 				break;
 			default:
@@ -2032,9 +2053,7 @@ int posix_accept4(int socket, struct sockaddr *address, socklen_t *address_len, 
 		return err;
 	}
 
-	if (((unsigned int)flags & SOCK_CLOEXEC) != 0U) {
-		p->fds[fd].flags = FD_CLOEXEC;
-	}
+	posix_publishFile(p, fd, (unsigned int)flags & SOCK_CLOEXEC);
 
 	pinfo_put(p);
 	return fd;
