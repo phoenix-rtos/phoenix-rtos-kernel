@@ -16,6 +16,7 @@
 
 
 #define FD_CLOEXEC 0x1U
+/* NOTE: 0x80000000U fd flag value is reserved for the kernel (FD_OPENING) */
 
 #define O_RDONLY   0x00001U
 #define O_WRONLY   0x00002U

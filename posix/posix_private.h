@@ -58,6 +58,11 @@ typedef struct {
 } fildes_t;
 
 
+#define FD_OPENING 0x80000000U /* fd is reserved but not yet published to the process */
+
+#define F_IS_OPEN(p, fd) (((p)->fds[(fd)].file != NULL) && (((p)->fds[(fd)].flags & FD_OPENING) == 0U))
+
+
 typedef struct _process_info_t {
 	rbnode_t linkage;
 	int process;
@@ -96,9 +101,6 @@ int posix_fileDeref(open_file_t *f);
 
 
 int posix_getOpenFile(int fd, open_file_t **f);
-
-
-int posix_newFile(process_info_t *p, int fd);
 
 
 int _posix_addOpenFile(process_info_t *p, open_file_t *f, unsigned int flags);
