@@ -173,6 +173,12 @@ ptr_t hal_exceptionsPC(exc_context_t *ctx)
 }
 
 
+int hal_exceptionSupervisorMode(exc_context_t *ctx)
+{
+	return hal_cpuSupervisorMode(ctx);
+}
+
+
 /* parasoft-suppress-next-line MISRAC2012-RULE_8_4 "Usage in assembly" */
 void exceptions_dispatch(unsigned int n, cpu_context_t *ctx)
 {
