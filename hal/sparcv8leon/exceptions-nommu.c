@@ -179,6 +179,12 @@ ptr_t hal_exceptionsPC(exc_context_t *ctx)
 }
 
 
+int hal_exceptionSupervisorMode(exc_context_t *ctx)
+{
+	return hal_cpuSupervisorMode(&ctx->cpuCtx);
+}
+
+
 void *hal_exceptionsFaultAddr(unsigned int n, exc_context_t *ctx)
 {
 	return NULL;
