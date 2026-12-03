@@ -99,12 +99,6 @@ void port_put(port_t *p, int destroy)
 	lib_idtreeRemove(&port_common.tree, &p->linkage);
 	(void)proc_lockClear(&port_common.port_lock);
 
-	(void)proc_lockSet(&p->owner->lock);
-	if (p->next != NULL) {
-		LIST_REMOVE(&p->owner->ports, p);
-	}
-	(void)proc_lockClear(&p->owner->lock);
-
 	(void)proc_lockDone(&p->lock);
 	hal_spinlockDestroy(&p->spinlock);
 	vm_kfree(p);
@@ -168,6 +162,10 @@ void proc_portDestroy(u32 port)
 		port_put(p, 0);
 	}
 	else {
+		(void)proc_lockSet(&proc->lock);
+		LIST_REMOVE(&proc->ports, p);
+		(void)proc_lockClear(&proc->lock);
+
 		port_put(p, 0);
 		port_put(p, 1);
 	}
