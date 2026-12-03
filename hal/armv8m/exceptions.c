@@ -185,6 +185,12 @@ ptr_t hal_exceptionsPC(exc_context_t *ctx)
 }
 
 
+int hal_exceptionSupervisorMode(exc_context_t *ctx)
+{
+	return ((ctx->excret & EXC_RETURN_SPSEL) == 0U) ? 1 : 0;
+}
+
+
 vm_prot_t hal_exceptionsFaultType(unsigned int n, exc_context_t *ctx)
 {
 	return 0;
