@@ -31,6 +31,9 @@ void *hal_exceptionsFaultAddr(unsigned int n, exc_context_t *ctx);
 ptr_t hal_exceptionsPC(exc_context_t *ctx);
 
 
+int hal_exceptionSupervisorMode(exc_context_t *ctx);
+
+
 void hal_exceptionsDumpContext(char *buff, exc_context_t *ctx, unsigned int n);
 
 

@@ -284,7 +284,7 @@ static void process_exception(unsigned int n, exc_context_t *ctx)
 
 	process_dumpException(n, ctx);
 
-	LIB_ASSERT_ALWAYS(thread->process != NULL, "exception in kernel");
+	LIB_ASSERT_ALWAYS(hal_exceptionSupervisorMode(ctx) == 0, "exception in kernel");
 
 	(void)threads_sigpost(thread->process, thread, SIGKILL);
 
