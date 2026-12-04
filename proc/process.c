@@ -1456,6 +1456,22 @@ static void process_restoreParentKstack(thread_t *current, thread_t *parent)
 }
 
 
+static void process_vforkedEntriesFree(process_t *process)
+{
+#ifdef NOMMU
+	if (process->mapp != NULL) {
+		vm_mapDestroy(process, process->mapp);
+	}
+
+	if (process->imapp != NULL) {
+		vm_mapDestroy(process, process->imapp);
+	}
+#else
+	(void)process;
+#endif
+}
+
+
 void proc_vforkedDied(thread_t *thread, int state)
 {
 	spinlock_ctx_t sc;
@@ -1463,6 +1479,7 @@ void proc_vforkedDied(thread_t *thread, int state)
 
 	thread->execdata = NULL;
 	thread->ustack = NULL;
+	process_vforkedEntriesFree(thread->process);
 	proc_changeMap(thread->process, NULL, NULL, NULL);
 
 	proc_kill(thread->process);
@@ -1808,6 +1825,7 @@ static int process_execve(thread_t *current)
 
 	/* Restore kernel stack of parent thread */
 	if (parent != NULL) {
+		process_vforkedEntriesFree(current->process);
 		process_restoreParentKstack(current, parent);
 	}
 	else {
