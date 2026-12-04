@@ -26,6 +26,7 @@
 #include "include/utsname.h"
 #include "include/time.h"
 #include "include/perf.h"
+#include "coredump/coredump.h"
 #include "lib/lib.h"
 #include "proc/proc.h"
 #include "vm/object.h"
@@ -2231,6 +2232,57 @@ int syscalls_sys_uname(u8 *ustack)
 	}
 
 	return posix_uname(name);
+}
+
+
+/*
+ * Coredump
+ */
+
+
+int syscalls_coredumpWait(u8 *ustack)
+{
+	coredump_general_t *info;
+
+	GETFROMSTACK(ustack, coredump_general_t *, info, 0U);
+
+	return coredump_wait(info);
+}
+
+
+int syscalls_coredumpInfo(u8 *ustack)
+{
+	int type, id;
+	void *buf;
+	size_t size;
+
+	GETFROMSTACK(ustack, int, type, 0U);
+	GETFROMSTACK(ustack, int, id, 1U);
+	GETFROMSTACK(ustack, void *, buf, 2U);
+	GETFROMSTACK(ustack, size_t, size, 3U);
+
+	return coredump_info(type, id, buf, size);
+}
+
+
+int syscalls_coredumpMap(u8 *ustack)
+{
+	const void *addr;
+	size_t len;
+	const void **ptr;
+
+	GETFROMSTACK(ustack, const void *, addr, 0U);
+	GETFROMSTACK(ustack, size_t, len, 1U);
+	GETFROMSTACK(ustack, const void **, ptr, 2U);
+
+	return coredump_map(addr, len, ptr);
+}
+
+
+int syscalls_coredumpDone(u8 *ustack)
+{
+	(void)ustack;
+	return coredump_done();
 }
 
 

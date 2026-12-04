@@ -24,7 +24,6 @@
 static struct {
 	excHandlerFn_t defaultHandler;
 	excHandlerFn_t mmuFaultHandler;
-	spinlock_t lock;
 } exceptions_common;
 
 
@@ -191,6 +190,12 @@ ptr_t hal_exceptionsPC(exc_context_t *ctx)
 }
 
 
+int hal_exceptionSupervisorMode(exc_context_t *ctx)
+{
+	return hal_cpuSupervisorMode(&ctx->cpuCtx);
+}
+
+
 void *hal_exceptionsFaultAddr(unsigned int n, exc_context_t *ctx)
 {
 	return (void *)hal_srmmuGetFaultAddr();
@@ -214,8 +219,6 @@ int hal_exceptionsSetHandler(unsigned int n, excHandlerFn_t handler)
 
 void _hal_exceptionsInit(void)
 {
-	hal_spinlockCreate(&exceptions_common.lock, "exceptions.lock");
-
 	exceptions_common.defaultHandler = exceptions_defaultHandler;
 	exceptions_common.mmuFaultHandler = exceptions_defaultHandler;
 }
