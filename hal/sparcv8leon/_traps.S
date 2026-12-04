@@ -1138,6 +1138,8 @@ hal_jmp:
 	ld [%i4 + 12], %o3
 2:
 	sub %fp, 0x60, %sp
+	/* Enable traps and interrupts */
+	andn %l0, PSR_PIL, %l0
 	wr %l0, PSR_ET, %psr
 	nop
 	nop
