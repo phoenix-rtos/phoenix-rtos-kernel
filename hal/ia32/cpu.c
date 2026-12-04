@@ -227,6 +227,7 @@ void hal_jmp(void *f, void *kstack, void *ustack, size_t kargc, const arg_t *kar
 		__asm__ volatile (
 			"movl %0, %%esp\n\t"
 			"movl %1, %%eax\n\t"
+			"sti\n\t"
 			"call *%%eax"
 		:
 		: "r" (kstack), "r" (f));
