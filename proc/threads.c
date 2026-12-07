@@ -1549,20 +1549,17 @@ void proc_threadBroadcastYield(thread_t **queue)
 }
 
 
-static thread_t *proc_tidBelongs(thread_t **list, int tid)
+static thread_t *_proc_threadsFindTid(thread_t **threads, int tid)
 {
-	thread_t *thread, *firstThread;
+	thread_t *thread = *threads;
 
-	thread = *list;
-	firstThread = *list;
-
-	if (firstThread != NULL) {
+	if (thread != NULL) {
 		do {
 			if (proc_getTid(thread) == tid) {
 				return thread;
 			}
 			thread = thread->procnext;
-		} while (thread != NULL && thread != firstThread);
+		} while (thread != *threads);
 	}
 
 	return NULL;
@@ -1597,13 +1594,13 @@ int proc_join(int tid, time_t timeout)
 
 	if (tid >= 0) {
 		do {
-			ghost = proc_tidBelongs(&process->ghosts, tid);
+			ghost = _proc_threadsFindTid(&process->ghosts, tid);
 			if (ghost != NULL) {
 				break;
 			}
 
 			/* check if the thread even exists in the current process */
-			thread = proc_tidBelongs(&process->threads, tid);
+			thread = _proc_threadsFindTid(&process->threads, tid);
 			if (thread == NULL) {
 				err = -ESRCH;
 				break;
