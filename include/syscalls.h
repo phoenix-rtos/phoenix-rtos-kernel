@@ -29,7 +29,7 @@
 	ID(threadJoin) \
 	ID(getpid) \
 	ID(getppid) \
-	ID(gettid) \
+	ID(sys_gettid) \
 	ID(beginthreadex) \
 	ID(endthread) \
 	ID(nsleep) \

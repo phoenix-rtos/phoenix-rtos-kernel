@@ -306,7 +306,7 @@ int syscalls_getppid(u8 *ustack)
  */
 
 
-int syscalls_gettid(u8 *ustack)
+int syscalls_sys_gettid(u8 *ustack)
 {
 	return proc_getTid(proc_current());
 }
