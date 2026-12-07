@@ -29,6 +29,7 @@
 #include "msg.h"
 #include "ports.h"
 #include "userintr.h"
+#include "futex.h"
 #include "perf/trace-events.h"
 
 typedef struct _process_spawn_t {
@@ -120,6 +121,8 @@ static void process_destroy(process_t *p)
 
 	mapp = p->mapp;
 	imapp = p->imapp;
+
+	proc_futexCleanup(p);
 
 	proc_changeMap(p, NULL, NULL, NULL);
 
@@ -1643,15 +1646,6 @@ static void process_vforkThread(void *arg)
 	hal_memcpy(current->process->reloc, parent->process->reloc, sizeof(current->process->reloc));
 #endif
 
-	ret = proc_resourcesCopy(parent->process);
-	if (ret < 0) {
-		vm_kfree(current->parentkstack);
-		current->execdata = NULL; /* will be freed inside parent's proc_vfork() cleanup */
-		current->execkstack = NULL;
-
-		proc_spawnThreadEnd(spawn, ret);
-	}
-
 	proc_changeMap(current->process, parent->process->mapp, parent->process->imapp, parent->process->pmapp);
 	pmap_switch(current->process->pmapp);
 
@@ -1902,6 +1896,7 @@ static int process_execve(thread_t *current)
 		}
 
 		proc_resourcesDestroy(current->process);
+		proc_futexCleanup(current->process);
 		proc_portsDestroy(current->process);
 	}
 

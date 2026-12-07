@@ -15,7 +15,6 @@
 #define _PH_PROC_USERINTR_H_
 
 #include "hal/hal.h"
-#include "cond.h"
 #include "resource.h"
 
 
@@ -27,14 +26,15 @@ typedef struct _userintr_t {
 	process_t *process;
 	userintrFn_t f;
 	void *arg;
-	cond_t *cond;
+	u32 *futex;
 } userintr_t;
 
 
 void userintr_put(userintr_t *ui);
 
 
-int userintr_setHandler(unsigned int n, userintrFn_t f, void *arg, handle_t c);
+/* futex, if not NULL, is incremented and woken after each handled interrupt */
+int userintr_setHandler(unsigned int n, userintrFn_t f, void *arg, u32 *futex);
 
 
 userintr_t *userintr_active(void);

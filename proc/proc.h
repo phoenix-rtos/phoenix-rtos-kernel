@@ -22,10 +22,9 @@
 #include "msg.h"
 #include "name.h"
 #include "resource.h"
-#include "mutex.h"
-#include "cond.h"
 #include "userintr.h"
 #include "ports.h"
+#include "futex.h"
 
 
 int _proc_init(vm_map_t *kmap, vm_object_t *kernel);

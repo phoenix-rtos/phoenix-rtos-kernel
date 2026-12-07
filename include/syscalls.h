@@ -33,18 +33,13 @@
 	ID(beginthreadex) \
 	ID(endthread) \
 	ID(nsleep) \
-	ID(phMutexCreate) \
-	ID(phMutexLock) \
-	ID(mutexTry) \
-	ID(mutexUnlock) \
-	ID(mutexConsistent) \
-	ID(mutexPrioCeiling) \
-	ID(phCondCreate) \
-	ID(phCondWait) \
-	ID(condSignal) \
-	ID(condBroadcast) \
-	ID(resourceDestroy) \
-	ID(interrupt) \
+	ID(phFutexWait) \
+	ID(phFutexWake) \
+	ID(phFutexLock) \
+	ID(phFutexUnlock) \
+	ID(phFutexCtl) \
+	ID(sys_resourceDestroy) \
+	ID(sys_interrupt) \
 	ID(portCreate) \
 	ID(portDestroy) \
 	ID(sys_portRegister) \

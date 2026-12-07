@@ -2797,6 +2797,70 @@ int proc_lockClear(lock_t *lock)
 }
 
 
+int proc_lockSetProxy(lock_t *lock, const process_t *process, int tid)
+{
+	spinlock_ctx_t lsc, sc;
+	thread_t *t;
+	int err = -ESRCH;
+
+	hal_spinlockSet(&lock->spinlock, &lsc);
+	hal_spinlockSet(&threads_common.spinlock, &sc);
+
+	t = process->threads;
+	if (lock->owner != NULL) {
+		err = -EBUSY;
+	}
+	else if (t != NULL) {
+		do {
+			if (proc_getTid(t) == tid) {
+				/* thread_destroy() might have already released its locks */
+				if ((t->state != GHOST) && (t->exit == 0U)) {
+					LIST_ADD(&t->locks, lock);
+					(void)_proc_lockObtained(t, lock);
+					err = EOK;
+				}
+				break;
+			}
+			t = t->procnext;
+		} while (t != process->threads);
+	}
+	else {
+		/* No action required */
+	}
+
+	hal_spinlockClear(&threads_common.spinlock, &sc);
+	hal_spinlockClear(&lock->spinlock, &lsc);
+
+	return err;
+}
+
+
+int proc_lockRelease(lock_t *lock, int *prevOwner)
+{
+	spinlock_ctx_t lsc, sc;
+	int next = -1;
+
+	hal_spinlockSet(&lock->spinlock, &lsc);
+	hal_spinlockSet(&threads_common.spinlock, &sc);
+
+	if (prevOwner != NULL) {
+		*prevOwner = (lock->owner != NULL) ? proc_getTid(lock->owner) : -1;
+	}
+
+	if (lock->owner != NULL) {
+		(void)_proc_lockUnlock(lock, UNLOCK_TRY);
+		if (lock->owner != NULL) {
+			next = proc_getTid(lock->owner);
+		}
+	}
+
+	hal_spinlockClear(&threads_common.spinlock, &sc);
+	hal_spinlockClear(&lock->spinlock, &lsc);
+
+	return next;
+}
+
+
 int proc_lockSet2(lock_t *l1, lock_t *l2)
 {
 	int err;

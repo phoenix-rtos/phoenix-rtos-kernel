@@ -23,6 +23,9 @@
 #define LOCK_NOT_RECOVERABLE 2U
 
 
+struct _process_t;
+
+
 typedef struct _lock_t {
 	spinlock_t spinlock;         /* Spinlock */
 
@@ -75,6 +78,17 @@ int proc_lockPrioCeiling(lock_t *lock, int prioceiling, int *res);
 
 
 int proc_lockDone(lock_t *lock);
+
+
+/* Makes thread tid of process hold the free lock as if it called proc_lockSet() */
+int proc_lockSetProxy(lock_t *lock, const struct _process_t *process, int tid);
+
+
+/*
+ * Unlocks on behalf of the current owner without rescheduling. Returns the TID
+ * the lock was handed off to, or -1 if it is free now.
+ */
+int proc_lockRelease(lock_t *lock, int *prevOwner);
 
 
 /* returns previous epoch */

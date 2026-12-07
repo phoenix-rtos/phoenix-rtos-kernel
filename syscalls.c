@@ -23,6 +23,7 @@
 #include "include/sched.h"
 #include "include/syscalls.h"
 #include "include/threads.h"
+#include "include/futex.h"
 #include "include/utsname.h"
 #include "include/time.h"
 #include "include/perf.h"
@@ -767,170 +768,11 @@ int syscalls_sys_perf_finish(u8 *ustack)
 
 
 /*
- * Mutexes
- */
-
-
-int syscalls_phMutexCreate(u8 *ustack)
-{
-	process_t *proc = proc_current()->process;
-	handle_t *h;
-	const struct lockAttr *attr;
-	int res;
-
-	GETFROMSTACK(ustack, handle_t *, h, 0U);
-	GETFROMSTACK(ustack, const struct lockAttr *, attr, 1U);
-
-	if (vm_mapBelongs(proc, h, sizeof(*h)) < 0) {
-		return -EFAULT;
-	}
-
-	if (vm_mapBelongs(proc, attr, sizeof(*attr)) < 0) {
-		return -EFAULT;
-	}
-
-	res = proc_mutexCreate(attr);
-
-	if (res < 0) {
-		return res;
-	}
-
-	*h = res;
-	return EOK;
-}
-
-
-int syscalls_phMutexLock(u8 *ustack)
-{
-	handle_t h;
-	time_t timeout;
-	int clock;
-
-	GETFROMSTACK(ustack, handle_t, h, 0U);
-	GETFROMSTACK(ustack, time_t, timeout, 1U);
-	GETFROMSTACK(ustack, int, clock, 2U);
-
-	return proc_mutexLock(h, timeout, clock);
-}
-
-
-int syscalls_mutexTry(u8 *ustack)
-{
-	handle_t h;
-
-	GETFROMSTACK(ustack, handle_t, h, 0U);
-	return proc_mutexTry(h);
-}
-
-
-int syscalls_mutexUnlock(u8 *ustack)
-{
-	handle_t h;
-
-	GETFROMSTACK(ustack, handle_t, h, 0U);
-	return proc_mutexUnlock(h);
-}
-
-
-int syscalls_mutexConsistent(u8 *ustack)
-{
-	handle_t h;
-
-	GETFROMSTACK(ustack, handle_t, h, 0U);
-	return proc_mutexConsistent(h);
-}
-
-
-int syscalls_mutexPrioCeiling(u8 *ustack)
-{
-	handle_t h;
-	int prioceiling, *res;
-
-	GETFROMSTACK(ustack, handle_t, h, 0U);
-	GETFROMSTACK(ustack, int, prioceiling, 1U);
-	GETFROMSTACK(ustack, int *, res, 2U);
-
-	if ((res != NULL) && (vm_mapBelongs(proc_current()->process, res, sizeof(*res)) < 0)) {
-		return -EFAULT;
-	}
-
-	return proc_mutexPrioCeiling(h, prioceiling, res);
-}
-
-
-/*
- * Conditional variables
- */
-
-
-int syscalls_phCondCreate(u8 *ustack)
-{
-	process_t *proc = proc_current()->process;
-	const struct condAttr *attr;
-	handle_t *h;
-	int res;
-
-	GETFROMSTACK(ustack, handle_t *, h, 0U);
-	GETFROMSTACK(ustack, const struct condAttr *, attr, 1U);
-
-	if (vm_mapBelongs(proc, h, sizeof(*h)) < 0) {
-		return -EFAULT;
-	}
-
-	if (vm_mapBelongs(proc, attr, sizeof(*attr)) < 0) {
-		return -EFAULT;
-	}
-
-	res = proc_condCreate(attr);
-	if (res < 0) {
-		return res;
-	}
-
-	*h = res;
-	return EOK;
-}
-
-
-int syscalls_phCondWait(u8 *ustack)
-{
-	handle_t h;
-	handle_t m;
-	time_t timeout;
-	int clock;
-
-	GETFROMSTACK(ustack, handle_t, h, 0U);
-	GETFROMSTACK(ustack, handle_t, m, 1U);
-	GETFROMSTACK(ustack, time_t, timeout, 2U);
-	GETFROMSTACK(ustack, int, clock, 3U);
-
-	return proc_condWait(h, m, timeout, clock);
-}
-
-
-int syscalls_condSignal(u8 *ustack)
-{
-	handle_t h;
-
-	GETFROMSTACK(ustack, handle_t, h, 0U);
-	return proc_condSignal(h);
-}
-
-
-int syscalls_condBroadcast(u8 *ustack)
-{
-	handle_t h;
-
-	GETFROMSTACK(ustack, handle_t, h, 0U);
-	return proc_condBroadcast(h);
-}
-
-
-/*
  * Resources
  */
 
 
-int syscalls_resourceDestroy(u8 *ustack)
+int syscalls_sys_resourceDestroy(u8 *ustack)
 {
 	handle_t h;
 
@@ -944,20 +786,20 @@ int syscalls_resourceDestroy(u8 *ustack)
  */
 
 
-int syscalls_interrupt(u8 *ustack)
+int syscalls_sys_interrupt(u8 *ustack)
 {
 	process_t *proc = proc_current()->process;
 	unsigned int n;
 	userintrFn_t f;
 	void *data;
-	handle_t cond;
+	u32 *futex;
 	handle_t *handle;
 	int res;
 
 	GETFROMSTACK(ustack, unsigned int, n, 0U);
 	GETFROMSTACK(ustack, userintrFn_t, f, 1U);
 	GETFROMSTACK(ustack, void *, data, 2U);
-	GETFROMSTACK(ustack, handle_t, cond, 3U);
+	GETFROMSTACK(ustack, u32 *, futex, 3U);
 	GETFROMSTACK(ustack, handle_t *, handle, 4U);
 
 	/* parasoft-suppress-next-line MISRAC2012-RULE_11_1-a-2 "We want to check if at least start of memory occupied by the function is accessible to user." */
@@ -969,7 +811,11 @@ int syscalls_interrupt(u8 *ustack)
 		return -EFAULT;
 	}
 
-	res = userintr_setHandler(n, f, data, cond);
+	if ((futex != NULL) && ((((ptr_t)futex & (sizeof(*futex) - 1U)) != 0U) || (vm_mapBelongs(proc, futex, sizeof(*futex)) < 0))) {
+		return -EFAULT;
+	}
+
+	res = userintr_setHandler(n, f, data, futex);
 	if (res < 0) {
 		return res;
 	}
@@ -2286,6 +2132,87 @@ int syscalls_coredumpDone(u8 *ustack)
 	GETFROMSTACK(ustack, int, unregister, 0U);
 
 	return coredump_done(unregister);
+}
+
+
+/*
+ * Futexes
+ */
+
+
+int syscalls_phFutexWait(u8 *ustack)
+{
+	u32 *uaddr;
+	u32 val;
+	time_t timeout;
+	int clock;
+
+	GETFROMSTACK(ustack, u32 *, uaddr, 0U);
+	GETFROMSTACK(ustack, u32, val, 1U);
+	GETFROMSTACK(ustack, time_t, timeout, 2U);
+	GETFROMSTACK(ustack, int, clock, 3U);
+
+	return proc_futexWait(uaddr, val, timeout, clock);
+}
+
+
+int syscalls_phFutexWake(u8 *ustack)
+{
+	process_t *proc = proc_current()->process;
+	u32 *uaddr;
+	int n, woken;
+
+	GETFROMSTACK(ustack, u32 *, uaddr, 0U);
+	GETFROMSTACK(ustack, int, n, 1U);
+
+	if ((uaddr == NULL) || (((ptr_t)uaddr & (sizeof(*uaddr) - 1U)) != 0U) || (n < 0)) {
+		return -EINVAL;
+	}
+
+	woken = proc_futexWake(proc, uaddr, n);
+	if (woken > 0) {
+		(void)hal_cpuReschedule(NULL, NULL);
+	}
+
+	return woken;
+}
+
+
+int syscalls_phFutexLock(u8 *ustack)
+{
+	u32 *uaddr;
+	u32 attr;
+	time_t timeout;
+	int clock;
+
+	GETFROMSTACK(ustack, u32 *, uaddr, 0U);
+	GETFROMSTACK(ustack, u32, attr, 1U);
+	GETFROMSTACK(ustack, time_t, timeout, 2U);
+	GETFROMSTACK(ustack, int, clock, 3U);
+
+	return proc_futexLock(uaddr, attr, timeout, clock);
+}
+
+
+int syscalls_phFutexUnlock(u8 *ustack)
+{
+	u32 *uaddr;
+
+	GETFROMSTACK(ustack, u32 *, uaddr, 0U);
+
+	return proc_futexUnlock(uaddr);
+}
+
+
+int syscalls_phFutexCtl(u8 *ustack)
+{
+	u32 *uaddr;
+	int op;
+
+	GETFROMSTACK(ustack, u32 *, uaddr, 0U);
+	GETFROMSTACK(ustack, int, op, 1U);
+
+	return proc_futexCtl(uaddr, op);
 }
 
 

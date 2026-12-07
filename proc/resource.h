@@ -19,8 +19,6 @@
 #include "lib/idtree.h"
 
 
-struct _mutex_t;
-struct _cond_t;
 struct _usrintr_t;
 
 
@@ -28,12 +26,10 @@ typedef struct _resource_t {
 	idnode_t linkage;
 	int refs;
 	/* clang-format off */
-	enum { rtLock = 0, rtCond, rtInth } type;
+	enum { rtInth = 0 } type;
 	/* clang-format on */
 
 	union {
-		struct _cond_t *cond;
-		struct _mutex_t *mutex;
 		struct _userintr_t *userintr;
 	} payload;
 } resource_t;
@@ -52,9 +48,6 @@ int proc_resourceDestroy(process_t *process, int id);
 
 
 void proc_resourcesDestroy(process_t *process);
-
-
-int proc_resourcesCopy(process_t *source);
 
 
 void _resource_init(process_t *process);
