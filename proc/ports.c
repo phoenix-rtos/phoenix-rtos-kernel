@@ -50,7 +50,7 @@ kmsg_t *proc_portRidGet(port_t *p, msg_rid_t rid)
 }
 
 
-port_t *proc_portGet(u32 id)
+port_t *port_get(u32 id)
 {
 	port_t *port;
 	spinlock_ctx_t sc;
@@ -152,7 +152,7 @@ int proc_portCreate(u32 *id)
 
 void proc_portDestroy(u32 port)
 {
-	port_t *p = proc_portGet(port);
+	port_t *p = port_get(port);
 	thread_t *curr = proc_current();
 	process_t *proc = (curr == NULL) ? NULL : curr->process;
 

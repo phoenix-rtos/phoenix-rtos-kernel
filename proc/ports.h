@@ -50,7 +50,7 @@ void proc_portDestroy(u32 port);
 void proc_portsDestroy(process_t *proc);
 
 
-port_t *proc_portGet(u32 id);
+port_t *port_get(u32 id);
 
 
 void port_put(port_t *p, int destroy);

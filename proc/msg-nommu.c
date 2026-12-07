@@ -36,7 +36,7 @@ static int proc_sendEx(u32 port, msg_t *msg, int interruptible)
 	spinlock_ctx_t sc;
 	int state;
 
-	p = proc_portGet(port);
+	p = port_get(port);
 	if (p == NULL) {
 		return -EINVAL;
 	}
@@ -140,7 +140,7 @@ int proc_recv(u32 port, msg_t *msg, msg_rid_t *rid)
 	thread_t *current = proc_current();
 	void *idata = NULL;
 
-	p = proc_portGet(port);
+	p = port_get(port);
 	if (p == NULL) {
 		return -EINVAL;
 	}
@@ -232,7 +232,7 @@ int proc_respond(u32 port, msg_t *msg, msg_rid_t rid)
 	spinlock_ctx_t sc;
 	thread_t *current = proc_current();
 
-	p = proc_portGet(port);
+	p = port_get(port);
 	if (p == NULL) {
 		return -EINVAL;
 	}
