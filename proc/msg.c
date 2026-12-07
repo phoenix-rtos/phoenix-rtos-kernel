@@ -359,7 +359,7 @@ static int proc_sendEx(u32 port, msg_t *msg, int interruptible)
 		return -EINVAL;
 	}
 
-	p = proc_portGet(port);
+	p = port_get(port);
 	if (p == NULL) {
 		return -EINVAL;
 	}
@@ -459,7 +459,7 @@ int proc_recv(u32 port, msg_t *msg, msg_rid_t *rid)
 	int ipacked = 0, opacked = 0, err = EOK;
 	spinlock_ctx_t sc;
 
-	p = proc_portGet(port);
+	p = port_get(port);
 	if (p == NULL) {
 		return -EINVAL;
 	}
@@ -565,7 +565,7 @@ int proc_respond(u32 port, msg_t *msg, msg_rid_t rid)
 	kmsg_t *kmsg;
 	spinlock_ctx_t sc;
 
-	p = proc_portGet(port);
+	p = port_get(port);
 	if (p == NULL) {
 		return -EINVAL;
 	}
