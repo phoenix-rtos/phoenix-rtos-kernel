@@ -433,6 +433,8 @@ int posix_clone(int ppid)
 				return -ENOMEM;
 			}
 
+			hal_memset(f, 0, sizeof(open_file_t));
+
 			(void)proc_lockInit(&f->lock, &proc_lockAttrDefault, "posix.file");
 			f->refs = 1;
 			f->offset = 0;
@@ -1123,6 +1125,9 @@ int posix_pipe(int fildes[2])
 		pinfo_put(p);
 		return -ENOMEM;
 	}
+
+	hal_memset(fo, 0, sizeof(open_file_t));
+	hal_memset(fi, 0, sizeof(open_file_t));
 
 	(void)proc_lockSet(&p->lock);
 	fildes[0] = _posix_allocfd(p, 0);
