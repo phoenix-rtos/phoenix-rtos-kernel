@@ -100,7 +100,7 @@ static int proc_sendEx(u32 port, msg_t *msg, int interruptible)
 
 	hal_spinlockClear(&p->spinlock, &sc);
 
-	port_put(p, 0);
+	port_put(p);
 
 	return err;
 }
@@ -127,7 +127,7 @@ static void proc_msgReject(kmsg_t *kmsg, port_t *p)
 	(void)proc_threadWakeup(&kmsg->threads);
 	hal_spinlockClear(&p->spinlock, &sc);
 
-	port_put(p, 0);
+	port_put(p);
 }
 
 
@@ -169,7 +169,7 @@ int proc_recv(u32 port, msg_t *msg, msg_rid_t *rid)
 	hal_spinlockClear(&p->spinlock, &sc);
 
 	if (err < 0) {
-		port_put(p, 0);
+		port_put(p);
 		return err;
 	}
 
@@ -219,7 +219,7 @@ int proc_recv(u32 port, msg_t *msg, msg_rid_t *rid)
 		kmsg->omapped = msg->o.data;
 	}
 
-	port_put(p, 0);
+	port_put(p);
 
 	return EOK;
 }
@@ -259,7 +259,7 @@ int proc_respond(u32 port, msg_t *msg, msg_rid_t rid)
 	kmsg->src = current->process;
 	(void)proc_threadWakeup(&kmsg->threads);
 	hal_spinlockClear(&p->spinlock, &sc);
-	port_put(p, 0);
+	port_put(p);
 
 	return EOK;
 }
