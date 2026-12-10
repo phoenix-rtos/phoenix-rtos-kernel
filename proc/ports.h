@@ -53,7 +53,7 @@ void proc_portsDestroy(process_t *proc);
 port_t *port_get(u32 id);
 
 
-void port_put(port_t *p, int destroy);
+void port_put(port_t *p);
 
 
 msg_rid_t proc_portRidAlloc(port_t *p, kmsg_t *kmsg);

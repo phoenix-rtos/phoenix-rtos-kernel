@@ -424,7 +424,7 @@ static int proc_sendEx(u32 port, msg_t *msg, int interruptible)
 	}
 
 	hal_spinlockClear(&p->spinlock, &sc);
-	port_put(p, 0);
+	port_put(p);
 
 	if (err == EOK) {
 		hal_memcpy(msg->o.raw, kmsg.msg.o.raw, sizeof(msg->o.raw));
@@ -491,7 +491,7 @@ int proc_recv(u32 port, msg_t *msg, msg_rid_t *rid)
 	hal_spinlockClear(&p->spinlock, &sc);
 
 	if (err != EOK) {
-		port_put(p, 0);
+		port_put(p);
 		return err;
 	}
 
@@ -536,7 +536,7 @@ int proc_recv(u32 port, msg_t *msg, msg_rid_t *rid)
 		(void)proc_threadWakeup(&kmsg->threads);
 		hal_spinlockClear(&p->spinlock, &sc);
 
-		port_put(p, 0);
+		port_put(p);
 
 		return -ENOMEM;
 	}
@@ -553,7 +553,7 @@ int proc_recv(u32 port, msg_t *msg, msg_rid_t *rid)
 		msg->o.data = msg->o.raw + (kmsg->msg.o.data - (void *)kmsg->msg.o.raw);
 	}
 
-	port_put(p, 0);
+	port_put(p);
 
 	return EOK;
 }
@@ -604,7 +604,7 @@ int proc_respond(u32 port, msg_t *msg, msg_rid_t rid)
 	hal_spinlockClear(&p->spinlock, &sc);
 	(void)hal_cpuReschedule(NULL, NULL);
 
-	port_put(p, 0);
+	port_put(p);
 
 	return EOK;
 }

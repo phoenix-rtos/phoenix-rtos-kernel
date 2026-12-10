@@ -72,7 +72,7 @@ port_t *port_get(u32 id)
 }
 
 
-void port_put(port_t *p, int destroy)
+static void port_putEx(port_t *p, int destroy)
 {
 	spinlock_ctx_t sc;
 
@@ -102,6 +102,12 @@ void port_put(port_t *p, int destroy)
 	(void)proc_lockDone(&p->lock);
 	hal_spinlockDestroy(&p->spinlock);
 	vm_kfree(p);
+}
+
+
+void port_put(port_t *p)
+{
+	port_putEx(p, 0);
 }
 
 
@@ -161,19 +167,19 @@ void proc_portDestroy(u32 port)
 	}
 
 	if (proc == NULL) {
-		port_put(p, 0);
+		port_putEx(p, 0);
 		return;
 	}
 
 	(void)proc_lockSet(&proc->lock);
 
 	if ((p->closed != 0) || (p->owner != proc)) {
-		port_put(p, 0);
+		port_putEx(p, 0);
 	}
 	else {
 		LIST_REMOVE(&proc->ports, p);
-		port_put(p, 0);
-		port_put(p, 1);
+		port_putEx(p, 0);
+		port_putEx(p, 1);
 	}
 
 	(void)proc_lockClear(&proc->lock);
@@ -193,7 +199,7 @@ void proc_portsDestroy(process_t *proc)
 		}
 		LIST_REMOVE(&proc->ports, p);
 		(void)proc_lockClear(&proc->lock);
-		port_put(p, 1);
+		port_putEx(p, 1);
 	}
 }
 
