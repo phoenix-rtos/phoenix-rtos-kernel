@@ -1617,7 +1617,7 @@ static int posix_fcntlSetFd(int fd, unsigned int flags)
 	}
 
 	if (p->fds[fd].file != NULL) {
-		p->fds[fd].flags = flags;
+		p->fds[fd].flags = flags & FD_CLOEXEC;
 	}
 	else {
 		err = -EBADF;
