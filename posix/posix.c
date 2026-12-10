@@ -1956,6 +1956,7 @@ int posix_socketpair(int domain, int type, int protocol, int sv[2])
 	}
 
 	if (domain != AF_UNIX) {
+		pinfo_put(p);
 		return -EAFNOSUPPORT;
 	}
 
