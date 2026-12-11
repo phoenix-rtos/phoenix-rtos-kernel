@@ -1,0 +1,21 @@
+hal/armv7a/imx6ull/imx6ull.c
+  s_3753f06efbafaf::t_677c3013847bc6 392
+include/arch/armv7a/imx6ull/imx6ull.h
+  s_3753f06efbafaf::t_c80bd95269b86b 252-255
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2bb7787e6fc57bab239889e6ecd6ddc4a099733d",
+  "prompts": {},
+  "sessions": {
+    "s_3753f06efbafaf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9bf0d1f3-ca6e-4e65-a2d6-7b564488b5fa",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Marek Białowąs <marek.bialowas@phoenix-rtos.com>"
+    }
+  }
+}
