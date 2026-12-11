@@ -1,0 +1,21 @@
+vm/map.c
+  s_3753f06efbafaf::t_c04f8d3c4ed32a 620,644-645,647-648
+vm/object.c
+  s_3753f06efbafaf::t_10cdce44b09deb 220-249,253,256,258-260,262,267-270,279-280,283-289,293,328-329,333-338
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "39a3256e2e3dd6a50e7b968544e68e7424818c6d",
+  "prompts": {},
+  "sessions": {
+    "s_3753f06efbafaf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9bf0d1f3-ca6e-4e65-a2d6-7b564488b5fa",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Marek Białowąs <marek.bialowas@phoenix-rtos.com>"
+    }
+  }
+}
