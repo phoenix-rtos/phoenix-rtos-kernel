@@ -1211,7 +1211,7 @@ int vm_mapCopy(process_t *proc, vm_map_t *dst, vm_map_t *src)
 }
 
 
-static int map_belongs(vm_map_t *map, const void *ptr, size_t size)
+static int map_belongs(vm_map_t *map, const void *ptr, size_t size, vm_prot_t prot)
 {
 	size_t sizeFound;
 	map_entry_t e, *f;
@@ -1229,6 +1229,10 @@ static int map_belongs(vm_map_t *map, const void *ptr, size_t size)
 	f = lib_treeof(map_entry_t, linkage, lib_rbFind(&map->tree, &e.linkage));
 	while ((f != NULL) && (size > 0U)) {
 		/* at this point f->vaddr <= ptr < (f->vaddr + f->size) */
+		if ((f->prot & prot) != prot) {
+			break;
+		}
+
 		sizeFound = f->size - ((ptr_t)ptr - (ptr_t)f->vaddr);
 		if (size <= sizeFound) {
 			size = 0U;
@@ -1237,7 +1241,7 @@ static int map_belongs(vm_map_t *map, const void *ptr, size_t size)
 
 		size -= sizeFound;
 		ptr = (void *)((ptr_t)ptr + sizeFound);
-		/* ptr is now past the end of the found map; if next map is contiguous, we are at the beginning of it */
+		/* ptr is now past the end of the found entry; if next entry is contiguous, we are at the beginning of it */
 		f = lib_treeof(map_entry_t, linkage, lib_rbNext(&f->linkage));
 		if ((f == NULL) || (f->vaddr != ptr)) {
 			break;
@@ -1250,7 +1254,7 @@ static int map_belongs(vm_map_t *map, const void *ptr, size_t size)
 }
 
 
-int vm_mapBelongs(const struct _process_t *proc, const void *ptr, size_t size)
+int vm_mapBelongs(const struct _process_t *proc, const void *ptr, size_t size, vm_prot_t prot)
 {
 	int ret;
 	ptr_t end;
@@ -1263,7 +1267,11 @@ int vm_mapBelongs(const struct _process_t *proc, const void *ptr, size_t size)
 	}
 
 #if defined(NOMMU) && defined(NOMMU_MAPBELONGS_VALIDATE_MAP)
-	ret = (pmap_isAllowed(proc->pmapp, ptr, size) == 0) ? -1 : 0;
+	vm_attr_t attr = 0U;
+	attr |= ((prot & PROT_READ) != 0U) ? (unsigned int)mAttrRead : 0U;
+	attr |= ((prot & PROT_WRITE) != 0U) ? (unsigned int)mAttrWrite : 0U;
+	attr |= ((prot & PROT_EXEC) != 0U) ? (unsigned int)mAttrExec : 0U;
+	ret = (pmap_isAllowed(proc->pmapp, ptr, size, attr) == 0) ? -1 : 0;
 	/*
 	 * Disabled checking entry owner for now on NOMMU, as we can
 	 * receive memory from different maps and processes via msg
@@ -1271,12 +1279,12 @@ int vm_mapBelongs(const struct _process_t *proc, const void *ptr, size_t size)
 	 */
 	(void)map_belongs;
 #elif !defined(NOMMU)
-	ret = map_belongs(proc->mapp, ptr, size);
+	ret = map_belongs(proc->mapp, ptr, size, prot);
 	if (ret < 0) {
-		ret = map_belongs(proc->imapp, ptr, size);
+		ret = map_belongs(proc->imapp, ptr, size, prot);
 	}
 
-	LIB_ASSERT_VM(ret == 0, "Fault @0x%p (%zu) path: %s, pid: %d\n", ptr, size, proc->path, process_getPid(proc));
+	LIB_ASSERT_VM(ret == 0, "Fault @0x%p (%zu) prot: 0x%x path: %s, pid: %d\n", ptr, size, (unsigned int)prot, proc->path, process_getPid(proc));
 #else
 	(void)map_belongs;
 	ret = 0;
@@ -1301,19 +1309,19 @@ void vm_mapinfo(meminfo_t *info)
 	int emapsz = info->entry.mapsz, ekmapsz = info->entry.kmapsz, smapsz = info->maps.mapsz;
 
 	if (emapsz != -1) {
-		if ((emapsz < 0) || (vm_mapBelongsObjects(proc, emap, (size_t)emapsz, sizeof(emap[0])) < 0)) {
+		if ((emapsz < 0) || (vm_mapBelongsObjects(proc, emap, (size_t)emapsz, sizeof(emap[0]), PROT_WRITE) < 0)) {
 			return;
 		}
 	}
 
 	if (ekmapsz != -1) {
-		if ((ekmapsz < 0) || (vm_mapBelongsObjects(proc, ekmap, (size_t)ekmapsz, sizeof(ekmap[0])) < 0)) {
+		if ((ekmapsz < 0) || (vm_mapBelongsObjects(proc, ekmap, (size_t)ekmapsz, sizeof(ekmap[0]), PROT_WRITE) < 0)) {
 			return;
 		}
 	}
 
 	if (smapsz != -1) {
-		if ((smapsz < 0) || (vm_mapBelongsObjects(proc, smap, (size_t)smapsz, sizeof(smap[0])) < 0)) {
+		if ((smapsz < 0) || (vm_mapBelongsObjects(proc, smap, (size_t)smapsz, sizeof(smap[0]), PROT_WRITE) < 0)) {
 			return;
 		}
 	}
