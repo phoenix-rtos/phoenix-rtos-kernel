@@ -116,6 +116,12 @@ ptr_t hal_exceptionsPC(exc_context_t *ctx)
 }
 
 
+int hal_exceptionSupervisorMode(exc_context_t *ctx)
+{
+	return hal_cpuSupervisorMode(&ctx->cpuCtx);
+}
+
+
 /* parasoft-suppress-next-line MISRAC2012-DIR_4_3 "Assembly required for low-level operations" */
 void hal_exceptionsDumpContext(char *buff, exc_context_t *ctx, unsigned int n)
 {

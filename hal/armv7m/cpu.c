@@ -201,6 +201,10 @@ void hal_cpuSigreturn(void *kstack, void *ustack, cpu_context_t **ctx)
 	(*ctx)->irq_ret = RET_THREAD_PSP;
 
 	hal_memcpy(kCtx, *ctx, sizeof(cpu_context_t));
+#ifdef CPU_IMXRT
+	/* Keep pad1 zeroed to distinguish exc_ctx (see hal_cpuGetUserCtx()) */
+	kCtx->pad1 = 0U;
+#endif
 
 	*ctx = kCtx;
 }
