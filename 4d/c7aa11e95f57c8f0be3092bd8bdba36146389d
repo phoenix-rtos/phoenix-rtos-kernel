@@ -1,0 +1,19 @@
+proc/threads.c
+  s_3753f06efbafaf::t_63cf9eb8fc894b 1041-1042,1044,1047-1052
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4dc7aa11e95f57c8f0be3092bd8bdba36146389d",
+  "prompts": {},
+  "sessions": {
+    "s_3753f06efbafaf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9bf0d1f3-ca6e-4e65-a2d6-7b564488b5fa",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Marek Białowąs <marek.bialowas@phoenix-rtos.com>"
+    }
+  }
+}
