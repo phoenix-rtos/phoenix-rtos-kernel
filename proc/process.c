@@ -1882,13 +1882,7 @@ static int process_execve(thread_t *current)
 	/* The old user stack is no longer valid */
 	current->ustack = NULL;
 
-	/* Terminate other threads */
-	proc_threadsDestroy(&current->process->threads, current);
-
-	/* Wait for other threads termination before changing memory maps */
-	while (proc_threadsOther(current) != 0) {
-		(void)proc_join(-1, 0);
-	}
+	coredump_processDetach(current->process);
 
 	/* Restore kernel stack of parent thread */
 	if (parent != NULL) {
@@ -1978,6 +1972,23 @@ int proc_execve(const char *path, char **argv, char **envp)
 		vm_kfree(argv);
 		vm_kfree(envp);
 		return err;
+	}
+
+	/* Terminate other threads */
+	proc_threadsDestroy(&current->process->threads, current);
+
+	/* Wait for other threads termination before changing memory maps */
+	while (proc_threadsOther(current) != 0) {
+		(void)proc_join(-1, 0);
+	}
+
+	if (current->exit != 0U) {
+		/* Killed (e.g. by another thread crash) */
+		(void)vm_objectPut(object);
+		vm_kfree(kpath);
+		vm_kfree(argv);
+		vm_kfree(envp);
+		return -EINTR;
 	}
 
 	spawn = current->execdata;
