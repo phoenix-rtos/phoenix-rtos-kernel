@@ -1735,6 +1735,34 @@ static void _threads_sigdiscard(process_t *process, int sig)
 }
 
 
+/* Dumps user context of every process thread. Note: always called with threads_common.spinlock set */
+static void _threads_dumpUserCtx(process_t *process, int sig)
+{
+#ifdef __riscv
+	static char buff[SIZE_CTXDUMP];
+	thread_t *t = process->threads;
+	cpu_context_t *ctx;
+
+	(void)lib_sprintf(buff, "\nsig %d, pid %d, \"%s\"\n", sig, process_getPid(process), (process->path != NULL) ? process->path : "");
+	hal_consolePrint(ATTR_BOLD, buff);
+
+	if (t != NULL) {
+		do {
+			ctx = (cpu_context_t *)(t->kstack + t->kstacksz) - 1;
+			(void)lib_sprintf(buff, "tid %d:", proc_getTid(t));
+			hal_consolePrint(ATTR_BOLD, buff);
+			hal_exceptionsDumpContext(buff, ctx, (unsigned int)ctx->scause);
+			hal_consolePrint(ATTR_BOLD, buff);
+			t = t->procnext;
+		} while (t != process->threads);
+	}
+#else
+	(void)process;
+	(void)sig;
+#endif
+}
+
+
 static int _threads_sigdefault(process_t *process, thread_t *thread, int sig)
 {
 	switch (sig) {
@@ -1760,6 +1788,9 @@ static int _threads_sigdefault(process_t *process, thread_t *thread, int sig)
 		case SIGUSR1:
 		case SIGUSR2:
 		case SIGKILL:
+			if ((sig != SIGKILL) && ((thread == NULL) || (thread->exit == 0U))) {
+				_threads_dumpUserCtx(process, sig);
+			}
 			process->exit = sig * (int)(1UL << 8U);
 			_proc_threadsDestroy(&process->threads, NULL);
 			return SIGNAL_TERMINATE;
