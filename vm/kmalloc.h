@@ -35,6 +35,31 @@ static inline void *vm_kmallocObjects(size_t nObjs, size_t objSize, size_t extra
 }
 
 
+static inline void *vm_kzalloc(size_t size)
+{
+	void *p = vm_kmalloc(size);
+	if (p != NULL) {
+		hal_memset(p, 0, size);
+	}
+	return p;
+}
+
+
+static inline void *vm_kzallocObjects(size_t nObjs, size_t objSize, size_t extra)
+{
+	size_t bytes;
+	if (__builtin_mul_overflow(nObjs, objSize, &bytes)) {
+		return NULL;
+	}
+
+	if (__builtin_add_overflow(bytes, extra, &bytes)) {
+		return NULL;
+	}
+
+	return vm_kzalloc(bytes);
+}
+
+
 void vm_kfree(void *p);
 
 

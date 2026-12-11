@@ -82,7 +82,7 @@ int _vm_zoneDestroy(vm_zone_t *zone)
 }
 
 
-void *_vm_zalloc(vm_zone_t *zone, addr_t *addr)
+void *_vm_zoneAlloc(vm_zone_t *zone, addr_t *addr)
 {
 	void *block;
 
@@ -106,7 +106,7 @@ void *_vm_zalloc(vm_zone_t *zone, addr_t *addr)
 }
 
 
-void _vm_zfree(vm_zone_t *zone, void *block)
+void _vm_zoneFree(vm_zone_t *zone, void *block)
 {
 	if (((ptr_t)block < (ptr_t)zone->vaddr) || ((ptr_t)block >= (ptr_t)zone->vaddr + zone->blocksz * zone->blocks)) {
 		return;

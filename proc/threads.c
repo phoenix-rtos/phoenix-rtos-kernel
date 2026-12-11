@@ -2005,12 +2005,10 @@ int threads_setSigaction(int sig, sigtrampolineFn_t trampoline, const struct sig
 	/* allocate sigactions array if required */
 	if ((act != NULL) && (process->sigactions == NULL) && (act->sa_handler != SIG_DFL)) {
 		hal_spinlockClear(&threads_common.spinlock, &sc);
-		sa = vm_kmallocObjects((size_t)(NSIG - 1), sizeof(struct sigaction), 0U);
+		sa = vm_kzallocObjects((size_t)(NSIG - 1), sizeof(struct sigaction), 0U);
 		if (sa == NULL) {
 			return -ENOMEM;
 		}
-
-		hal_memset(sa, 0, sizeof(struct sigaction) * (size_t)(NSIG - 1));
 
 		hal_spinlockSet(&threads_common.spinlock, &sc);
 		/* for a running process this array should never get freed, but allocation race can happen here */
