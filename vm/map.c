@@ -22,6 +22,11 @@
 #include "vm/types.h"
 
 
+#define NEEDS_NO_COPY   0
+#define NEEDS_LAZY_COPY 1
+#define NEEDS_FULL_COPY 2
+
+
 /* parasoft-suppress-next-line MISRAC2012-RULE_8_6 "Definition in assembly code" */
 extern unsigned int __bss_start;
 
@@ -47,6 +52,9 @@ static map_entry_t *map_allocN(size_t n);
 
 
 void map_free(map_entry_t *entry);
+
+
+static int _map_checkNeedsCopy(map_entry_t *e, process_t *p);
 
 
 static int _map_force(vm_map_t *map, map_entry_t *e, void *paddr, vm_prot_t prot);
@@ -701,6 +709,13 @@ int vm_mapFlags(vm_map_t *map, void *vaddr)
 }
 
 
+static vm_prot_t map_checkProt(vm_prot_t baseProt, vm_prot_t newProt)
+{
+	return (baseProt | newProt) ^ baseProt;
+}
+
+
+#ifndef NOMMU
 int vm_mapForce(vm_map_t *map, void *paddr, vm_prot_t prot)
 {
 	map_entry_t t, *e;
@@ -721,12 +736,6 @@ int vm_mapForce(vm_map_t *map, void *paddr, vm_prot_t prot)
 	err = _map_force(map, e, paddr, prot);
 	(void)proc_lockClear(&map->lock);
 	return err;
-}
-
-
-static vm_prot_t map_checkProt(vm_prot_t baseProt, vm_prot_t newProt)
-{
-	return (baseProt | newProt) ^ baseProt;
 }
 
 
@@ -789,7 +798,6 @@ static int _map_force(vm_map_t *map, map_entry_t *e, void *paddr, vm_prot_t prot
 }
 
 
-#ifndef NOMMU
 static void map_pageFault(unsigned int n, exc_context_t *ctx)
 {
 	thread_t *thread;
@@ -853,6 +861,115 @@ static void map_pageFault(unsigned int n, exc_context_t *ctx)
 		proc_threadEnd();
 	}
 }
+
+
+static void remap_readonly(vm_map_t *map, map_entry_t *e, u64 offs)
+{
+	addr_t a;
+	vm_attr_t attr = PGHD_PRESENT;
+
+	if ((e->prot & PROT_USER) != 0U) {
+		attr |= PGHD_USER;
+	}
+
+	a = pmap_resolve(&map->pmap, e->vaddr + offs);
+	if (a != 0U) {
+		(void)page_map(&map->pmap, e->vaddr + offs, a, attr);
+	}
+}
+
+
+int vm_mapCopy(process_t *proc, vm_map_t *dst, vm_map_t *src)
+{
+	rbnode_t *n;
+	map_entry_t *e, *f;
+	size_t offs;
+	int err = EOK;
+
+	(void)proc_lockSet2(&src->lock, &dst->lock);
+
+	for (n = lib_rbMinimum(src->tree.root); n != NULL; n = lib_rbNext(n)) {
+		e = lib_treeof(map_entry_t, linkage, n);
+
+		if ((e->flags & MAP_NOINHERIT) != 0U) {
+			continue;
+		}
+
+		f = map_alloc();
+		if (f == NULL) {
+			(void)proc_lockClear(&dst->lock);
+			(void)proc_lockClear(&src->lock);
+			vm_mapDestroy(proc, dst);
+			return -ENOMEM;
+		}
+
+		_vm_mapEntryCopy(f, e, 1);
+		(void)_map_add(proc, dst, f);
+
+		if ((e->flags & MAP_DEVICE) == 0U) {
+			e->flags |= MAP_NEEDSCOPY;
+			f->flags |= MAP_NEEDSCOPY;
+
+			if ((proc != NULL) && (proc->lazy != 0U)) {
+				for (offs = 0; offs < f->size; offs += SIZE_PAGE) {
+					remap_readonly(src, e, offs);
+					remap_readonly(dst, f, offs);
+				}
+			}
+		}
+
+		if ((proc == NULL) || (proc->lazy == 0U)) {
+			for (offs = 0; offs < f->size; offs += SIZE_PAGE) {
+				err = _map_force(dst, f, (void *)((ptr_t)f->vaddr + offs), f->prot);
+				if (err != EOK) {
+					(void)proc_lockClear(&dst->lock);
+					(void)proc_lockClear(&src->lock);
+					vm_mapDestroy(proc, dst);
+					return err;
+				}
+			}
+		}
+	}
+
+	(void)proc_lockClear(&dst->lock);
+	(void)proc_lockClear(&src->lock);
+
+	return EOK;
+}
+
+
+static int _map_checkNeedsCopy(map_entry_t *e, process_t *p)
+{
+	if (((e->flags & MAP_NEEDSCOPY) != 0U) && ((e->prot & PROT_WRITE) != 0U)) {
+		if ((p == NULL) || (p->lazy == 0U)) {
+			return NEEDS_FULL_COPY;
+		}
+		else {
+			return NEEDS_LAZY_COPY;
+		}
+	}
+
+	return NEEDS_NO_COPY;
+}
+#else
+static int _map_checkNeedsCopy(map_entry_t *e, process_t *p)
+{
+	/* On NOMMU copy-on-write is not supported */
+	(void)e;
+	(void)p;
+	return NEEDS_NO_COPY;
+}
+
+
+static int _map_force(vm_map_t *map, map_entry_t *e, void *paddr, vm_prot_t prot)
+{
+	(void)map;
+	(void)e;
+	(void)paddr;
+	(void)prot;
+	LIB_ASSERT(0, "_map_force called on NOMMU target");
+	return -ENOSYS;
+}
 #endif
 
 
@@ -876,7 +993,7 @@ int vm_mprotect(vm_map_t *map, void *vaddr, size_t len, vm_prot_t prot)
 	process_t *p = proc_current()->process;
 	addr_t pa;
 	vm_attr_t attr;
-	int needscopyNonLazy;
+	int needsCopy;
 	map_entry_t *e, *buf = NULL, *prev, *head, *tail;
 	map_entry_t t;
 
@@ -973,26 +1090,23 @@ int vm_mprotect(vm_map_t *map, void *vaddr, size_t len, vm_prot_t prot)
 		e->prot = prot;
 
 		attr = (vm_protToAttr(e->prot) | vm_flagsToAttr(e->flags));
-		needscopyNonLazy = 0;
-		/* If an entry needs copy, enter it as a readonly to copy it on first access. */
-		if (((e->flags & MAP_NEEDSCOPY) != 0U) && ((prot & PROT_WRITE) != 0U)) {
-			if ((p == NULL) || (p->lazy == 0U)) {
-				needscopyNonLazy = 1;
+		needsCopy = _map_checkNeedsCopy(e, p);
+		if (needsCopy == NEEDS_LAZY_COPY) {
+			/* Clear writeable attribute to trap write accesses */
+			attr &= ~PGHD_WRITE;
+		}
+
+		for (currVaddr = t.vaddr; currVaddr < (e->vaddr + e->size); currVaddr += SIZE_PAGE) {
+			if (needsCopy == NEEDS_FULL_COPY) {
+				result = _map_force(map, e, currVaddr, e->prot);
 			}
 			else {
-				attr &= ~PGHD_WRITE;
-			}
-		}
-		for (currVaddr = t.vaddr; currVaddr < (e->vaddr + e->size); currVaddr += SIZE_PAGE) {
-			if (needscopyNonLazy == 0) {
 				pa = pmap_resolve(&map->pmap, currVaddr);
 				if (pa != 0U) {
 					result = pmap_enter(&map->pmap, pa, currVaddr, attr, NULL);
 				}
 			}
-			else {
-				result = _map_force(map, e, currVaddr, prot);
-			}
+
 			if (result != EOK) {
 				break;
 			}
@@ -1133,81 +1247,6 @@ void vm_mapDestroy(process_t *p, vm_map_t *map)
 	(void)proc_lockClear(&p->lock);
 	(void)proc_lockClear(&map->lock);
 #endif
-}
-
-
-static void remap_readonly(vm_map_t *map, map_entry_t *e, u64 offs)
-{
-	addr_t a;
-	vm_attr_t attr = PGHD_PRESENT;
-
-	if ((e->prot & PROT_USER) != 0U) {
-		attr |= PGHD_USER;
-	}
-
-	a = pmap_resolve(&map->pmap, e->vaddr + offs);
-	if (a != 0U) {
-		(void)page_map(&map->pmap, e->vaddr + offs, a, attr);
-	}
-}
-
-
-int vm_mapCopy(process_t *proc, vm_map_t *dst, vm_map_t *src)
-{
-	rbnode_t *n;
-	map_entry_t *e, *f;
-	size_t offs;
-	int err = EOK;
-
-	(void)proc_lockSet2(&src->lock, &dst->lock);
-
-	for (n = lib_rbMinimum(src->tree.root); n != NULL; n = lib_rbNext(n)) {
-		e = lib_treeof(map_entry_t, linkage, n);
-
-		if ((e->flags & MAP_NOINHERIT) != 0U) {
-			continue;
-		}
-
-		f = map_alloc();
-		if (f == NULL) {
-			(void)proc_lockClear(&dst->lock);
-			(void)proc_lockClear(&src->lock);
-			vm_mapDestroy(proc, dst);
-			return -ENOMEM;
-		}
-
-		_vm_mapEntryCopy(f, e, 1);
-		(void)_map_add(proc, dst, f);
-
-		if ((e->flags & MAP_DEVICE) == 0U) {
-			e->flags |= MAP_NEEDSCOPY;
-			f->flags |= MAP_NEEDSCOPY;
-
-			if ((proc != NULL) && (proc->lazy != 0U)) {
-				for (offs = 0; offs < f->size; offs += SIZE_PAGE) {
-					remap_readonly(src, e, offs);
-					remap_readonly(dst, f, offs);
-				}
-			}
-		}
-
-		if ((proc == NULL) || (proc->lazy == 0U)) {
-			for (offs = 0; offs < f->size; offs += SIZE_PAGE) {
-				err = _map_force(dst, f, (void *)((ptr_t)f->vaddr + offs), f->prot);
-				if (err != EOK) {
-					(void)proc_lockClear(&dst->lock);
-					(void)proc_lockClear(&src->lock);
-					vm_mapDestroy(proc, dst);
-					return err;
-				}
-			}
-		}
-	}
-
-	(void)proc_lockClear(&dst->lock);
-	(void)proc_lockClear(&src->lock);
-
-	return EOK;
 }
 
 

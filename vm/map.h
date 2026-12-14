@@ -83,9 +83,6 @@ void *vm_mmap(vm_map_t *map, void *vaddr, page_t *p, size_t size, vm_prot_t prot
 void *_vm_mmap(vm_map_t *map, void *vaddr, page_t *p, size_t size, vm_prot_t prot, struct _vm_object_t *o, u64 offs, vm_flags_t flags);
 
 
-int vm_mapForce(vm_map_t *map, void *paddr, vm_prot_t prot);
-
-
 int vm_mapFlags(vm_map_t *map, void *vaddr);
 
 
@@ -108,9 +105,6 @@ vm_attr_t vm_flagsToAttr(vm_flags_t flags);
 
 
 int vm_mapCreate(vm_map_t *map, void *start, void *stop);
-
-
-int vm_mapCopy(struct _process_t *proc, vm_map_t *dst, vm_map_t *src);
 
 
 void vm_mapDestroy(struct _process_t *p, vm_map_t *map);
@@ -137,6 +131,14 @@ static inline int vm_mapBelongsObjects(const struct _process_t *proc, const void
 
 	return vm_mapBelongs(proc, ptr, bytes);
 }
+
+
+#ifndef NOMMU
+int vm_mapForce(vm_map_t *map, void *paddr, vm_prot_t prot);
+
+
+int vm_mapCopy(struct _process_t *proc, vm_map_t *dst, vm_map_t *src);
+#endif
 
 
 int _map_init(vm_map_t *kmap, struct _vm_object_t *kernel, void **bss, void **top);
