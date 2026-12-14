@@ -466,8 +466,8 @@ int _stm32_dmaSetLinkBaseAddr(int dev, unsigned int channel, unsigned int addr)
 int _stm32_AXICacheCmd(void *addr, unsigned int sz, int cmdtype)
 {
 	int ret;
-	u32 cmdreg = 0;
-	u32 addrVal = ((u32)addr) & 0xffffffc0U;
+	u32 addrVal;
+	u32 endAddr;
 
 	ret = _stm32_getAXICacheEnable();
 	if (ret == 0) {
@@ -492,19 +492,36 @@ int _stm32_AXICacheCmd(void *addr, unsigned int sz, int cmdtype)
 		case (int)pctl_invalAXICache:
 			*(stm32_common.cacheaxiconf + cacheaxi_cr1) |= 2U;
 			break;
-		case (int)pctl_cleanInvalAXICache:
+
+		case (int)pctl_cleanInvalAXICache: /* fallthrough */
 		case (int)pctl_cleanAXICache:
-			cmdreg = 4U;
-			if (cmdtype == (int)pctl_cleanAXICache) {
-				cmdreg = 6U;
+			if (sz == 0U) {
+				return EOK;
+			}
+			addrVal = (u32)addr;
+			endAddr = addrVal + sz;
+
+			if (endAddr < addrVal) {
+				return -EINVAL;
+			}
+			if (endAddr > 0xe0000000UL || addrVal > 0xe0000000UL) {
+				return -EINVAL;
 			}
 
-			*(stm32_common.cacheaxiconf + cacheaxi_cmdrsaddrr) |= addrVal;
-			*(stm32_common.cacheaxiconf + cacheaxi_cmdreaddrr) |= (addrVal + sz - 1U) & 0xffffffc0U;
-			*(stm32_common.cacheaxiconf + cacheaxi_cr2) |= (cmdreg & 6U);
+			*(stm32_common.cacheaxiconf + cacheaxi_cmdrsaddrr) = addrVal & ~(0x1fU);
+			*(stm32_common.cacheaxiconf + cacheaxi_cmdreaddrr) = (endAddr - 1U) & ~(0x1fU);
 
-			*(stm32_common.cacheaxiconf + cacheaxi_ier) &= ~5U;
+			if (cmdtype == (int)pctl_cleanInvalAXICache) {
+				*(stm32_common.cacheaxiconf + cacheaxi_cr2) |= (1U << 1U);
+			}
+			else if (cmdtype == (int)pctl_cleanAXICache) {
+				*(stm32_common.cacheaxiconf + cacheaxi_cr2) |= (3U << 1U);
+			}
+			else {
+				/* Unexpected value */
+			}
 
+			*(stm32_common.cacheaxiconf + cacheaxi_ier) &= ~((1U << 4U) | (1U << 1U));
 			*(stm32_common.cacheaxiconf + cacheaxi_cr2) |= 1U;
 			break;
 
