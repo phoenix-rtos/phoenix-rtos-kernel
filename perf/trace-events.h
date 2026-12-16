@@ -49,11 +49,15 @@ enum {
 	TRACE_EVENT_THREAD_PRIORITY = 0x31,
 	TRACE_EVENT_PROCESS_KILL = 0x32,
 	TRACE_EVENT_PROCESS_EXEC = 0x33,
+	TRACE_EVENT_MSG_SEND_ENTER = 0x34,
+	TRACE_EVENT_MSG_SEND_EXIT = 0x35,
+	TRACE_EVENT_MSG_RECV = 0x36,
+	TRACE_EVENT_MSG_RESPOND = 0x37,
 };
 
 
 #define TRACE_EVENT_FIRST TRACE_EVENT_INTERRUPT_ENTER
-#define TRACE_EVENT_COUNT (TRACE_EVENT_PROCESS_EXEC - TRACE_EVENT_FIRST + 1)
+#define TRACE_EVENT_COUNT (TRACE_EVENT_MSG_RESPOND - TRACE_EVENT_FIRST + 1)
 
 
 void trace_writeEvent(u8 cpuChan, u8 event, const void *data, size_t sz, u32 *ts);
@@ -127,6 +131,12 @@ static inline void trace_initProcess(process_t *process, const process_t *parent
 static inline void trace_initThread(thread_t *t, const process_t *process)
 {
 	trace_setThreadEpoch(t, atomic_load_int(&process->traceEpoch, __ATOMIC_RELAXED));
+}
+
+
+static inline void trace_msgSetSender(kmsg_t *kmsg, const thread_t *sender)
+{
+	kmsg->traceEpoch = trace_threadEpoch(sender);
 }
 
 
@@ -404,6 +414,88 @@ static inline void trace_eventProcessKill(const process_t *p)
 static inline void trace_eventProcessExec(const thread_t *t)
 {
 	trace_eventThreadMeta(TRACE_EVENT_PROCESS_EXEC, t);
+}
+
+
+static inline int trace_isMsgTraced(const thread_t *t, const kmsg_t *kmsg)
+{
+	/* kmsg->traceEpoch is ordered by the port spinlock */
+	return ((trace_isTraced(trace_threadEpoch(t)) != 0) || (trace_isTraced(kmsg->traceEpoch) != 0)) ? 1 : 0;
+}
+
+
+static inline void trace_eventMsgSendEnter(const thread_t *t, u32 port, const kmsg_t *kmsg, const port_t *p, const msg_t *msg)
+{
+	struct {
+		u16 tid;
+		u32 port;
+		u32 mid;
+		u16 dstPid;
+		u32 type;
+		u32 isize;
+		u32 osize;
+	} __attribute__((packed)) ev;
+
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_MSG_SEND_ENTER, ev, NULL, {
+		ev.tid = (u16)proc_getTid(t);
+		ev.port = port;
+		/* this ptr downcast is safe on 64-bit, as in _trace_eventLockName */
+		ev.mid = (u32)(ptr_t)kmsg;
+		ev.dstPid = (p->owner != NULL) ? (u16)process_getPid(p->owner) : 0U;
+		ev.type = (u32)msg->type;
+		ev.isize = (u32)msg->i.size;
+		ev.osize = (u32)msg->o.size;
+	});
+}
+
+
+static inline void trace_eventMsgSendExit(const thread_t *t, const kmsg_t *kmsg, int err)
+{
+	struct {
+		u16 tid;
+		u32 mid;
+		s32 err;
+	} __attribute__((packed)) ev;
+
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_MSG_SEND_EXIT, ev, NULL, {
+		ev.tid = (u16)proc_getTid(t);
+		ev.mid = (u32)(ptr_t)kmsg;
+		ev.err = (s32)err;
+	});
+}
+
+
+static inline void trace_eventMsgRecv(const thread_t *t, u32 port, const kmsg_t *kmsg)
+{
+	struct {
+		u16 tid;
+		u32 port;
+		u32 mid;
+	} __attribute__((packed)) ev;
+
+	TRACE_EVENT_BODY_CHAN_IF((u8)(trace_channel_event), trace_isMsgTraced(t, kmsg), TRACE_EVENT_MSG_RECV, ev, NULL, {
+		ev.tid = (u16)proc_getTid(t);
+		ev.port = port;
+		ev.mid = (u32)(ptr_t)kmsg;
+	});
+}
+
+
+static inline void trace_eventMsgRespond(const thread_t *t, u32 port, const kmsg_t *kmsg, int err)
+{
+	struct {
+		u16 tid;
+		u32 port;
+		u32 mid;
+		s32 err;
+	} __attribute__((packed)) ev;
+
+	TRACE_EVENT_BODY_CHAN_IF((u8)(trace_channel_event), trace_isMsgTraced(t, kmsg), TRACE_EVENT_MSG_RESPOND, ev, NULL, {
+		ev.tid = (u16)proc_getTid(t);
+		ev.port = port;
+		ev.mid = (u32)(ptr_t)kmsg;
+		ev.err = (s32)err;
+	});
 }
 
 

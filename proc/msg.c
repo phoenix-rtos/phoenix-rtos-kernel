@@ -14,6 +14,7 @@
 #include "include/errno.h"
 #include "lib/lib.h"
 #include "proc.h"
+#include "perf/trace-events.h"
 
 
 #define FLOOR(x) ((x) & ~(SIZE_PAGE - 1U))
@@ -376,6 +377,9 @@ static int proc_sendEx(u32 port, msg_t *msg, int interruptible)
 
 	msg_ipack(&kmsg);
 
+	trace_msgSetSender(&kmsg, sender);
+	trace_eventMsgSendEnter(sender, port, &kmsg, p, &kmsg.msg);
+
 	hal_spinlockSet(&p->spinlock, &sc);
 
 	if (p->closed != 0) {
@@ -435,6 +439,8 @@ static int proc_sendEx(u32 port, msg_t *msg, int interruptible)
 			hal_memcpy(msg->o.data, kmsg.msg.o.data, msg->o.size);
 		}
 	}
+
+	trace_eventMsgSendExit(sender, &kmsg, err);
 
 	return err;
 }
@@ -553,6 +559,8 @@ int proc_recv(u32 port, msg_t *msg, msg_rid_t *rid)
 		msg->o.data = msg->o.raw + (kmsg->msg.o.data - (void *)kmsg->msg.o.raw);
 	}
 
+	trace_eventMsgRecv(proc_current(), port, kmsg);
+
 	port_put(p);
 
 	return EOK;
@@ -596,6 +604,8 @@ int proc_respond(u32 port, msg_t *msg, msg_rid_t rid)
 
 	hal_memcpy(kmsg->msg.o.raw, msg->o.raw, sizeof(msg->o.raw));
 	kmsg->msg.o.err = msg->o.err;
+
+	trace_eventMsgRespond(proc_current(), port, kmsg, msg->o.err);
 
 	hal_spinlockSet(&p->spinlock, &sc);
 	kmsg->state = msg_responded;

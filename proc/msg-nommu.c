@@ -14,6 +14,7 @@
 #include "include/errno.h"
 #include "lib/lib.h"
 #include "proc.h"
+#include "perf/trace-events.h"
 #include "vm/vm.h"
 
 /* clang-format off */
@@ -50,6 +51,9 @@ static int proc_sendEx(u32 port, msg_t *msg, int interruptible)
 
 	kmsg.msg->pid = (sender->process != NULL) ? process_getPid(sender->process) : 0;
 	kmsg.msg->priority = sender->priority;
+
+	trace_msgSetSender(&kmsg, sender);
+	trace_eventMsgSendEnter(sender, port, &kmsg, p, kmsg.msg);
 
 	hal_spinlockSet(&p->spinlock, &sc);
 
@@ -101,6 +105,8 @@ static int proc_sendEx(u32 port, msg_t *msg, int interruptible)
 	hal_spinlockClear(&p->spinlock, &sc);
 
 	port_put(p);
+
+	trace_eventMsgSendExit(sender, &kmsg, err);
 
 	return err;
 }
@@ -219,6 +225,8 @@ int proc_recv(u32 port, msg_t *msg, msg_rid_t *rid)
 		kmsg->omapped = msg->o.data;
 	}
 
+	trace_eventMsgRecv(current, port, kmsg);
+
 	port_put(p);
 
 	return EOK;
@@ -253,6 +261,8 @@ int proc_respond(u32 port, msg_t *msg, msg_rid_t rid)
 		hal_memcpy(kmsg->msg->o.data, kmsg->omapped, kmsg->msg->o.size);
 		(void)vm_munmap(current->process->mapp, kmsg->omapped, round_page(kmsg->msg->o.size));
 	}
+
+	trace_eventMsgRespond(current, port, kmsg, msg->o.err);
 
 	hal_spinlockSet(&p->spinlock, &sc);
 	kmsg->state = msg_responded;

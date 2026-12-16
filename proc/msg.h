@@ -36,6 +36,7 @@ typedef struct _kmsg_t {
 	thread_t *threads;
 	process_t *src;
 	volatile int state;
+	int traceEpoch;
 
 #ifndef NOMMU
 	struct _kmsg_layout_t {
