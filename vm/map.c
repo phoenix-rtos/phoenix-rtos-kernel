@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <board_config.h>
+
 #include "hal/hal.h"
 #include "lib/lib.h"
 #include "proc/proc.h"
@@ -840,6 +842,10 @@ static void map_pageFault(unsigned int n, exc_context_t *ctx)
 		process_dumpException(n, ctx);
 
 		LIB_ASSERT_ALWAYS(process != NULL, "page fault in kernel thread");
+
+#ifdef KERNEL_REBOOT_ON_EXCEPTION
+		lib_assertPanic(__FUNCTION__, __LINE__, "unresolved page fault at address 0x%p", vaddr);
+#endif
 
 		/*
 		 * FIXME: In case signal is ignored or blocked, the process should be terminated

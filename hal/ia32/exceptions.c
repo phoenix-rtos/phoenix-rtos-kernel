@@ -12,6 +12,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <board_config.h>
+
 #include "halsyspage.h"
 #include "hal/exceptions.h"
 #include "hal/cpu.h"
@@ -217,6 +219,13 @@ static void exceptions_trampoline(unsigned int n, exc_context_t *ctx)
 int hal_exceptionsSetHandler(unsigned int n, excHandlerFn_t handler)
 {
 	spinlock_ctx_t sc;
+
+#ifdef KERNEL_REBOOT_ON_EXCEPTION
+	/* Let page fault handler check lazy mappings */
+	if (n != EXC_PAGEFAULT) {
+		return 0;
+	}
+#endif
 
 	if (n == EXC_DEFAULT) {
 		hal_spinlockSet(&exceptions.lock, &sc);

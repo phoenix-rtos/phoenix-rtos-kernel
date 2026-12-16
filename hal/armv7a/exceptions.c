@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <board_config.h>
+
 #include "hal/exceptions.h"
 #include "hal/spinlock.h"
 #include "hal/cpu.h"
@@ -121,16 +123,22 @@ static void exceptions_defaultHandler(unsigned int n, exc_context_t *ctx)
 void exceptions_dispatch(unsigned int n, exc_context_t *ctx)
 {
 	void *interrupted = proc_cpuTimeIntrEnter(&ctx->cpuCtx);
+	excHandlerFn_t handler = NULL;
 
 	if (n == (unsigned int)exc_prefetch || n == (unsigned int)exc_abort) {
-		exceptions.abortHandler(n, ctx);
+		handler = exceptions.abortHandler;
 	}
 	else if (n == (unsigned int)exc_undef) {
-		exceptions.undefHandler(n, ctx);
+		handler = exceptions.undefHandler;
 	}
 	else {
-		exceptions.defaultHandler(n, ctx);
+		/* No action required */
 	}
+
+	if (handler == NULL) {
+		handler = exceptions.defaultHandler;
+	}
+	handler(n, ctx);
 
 	/* Handle signals if necessary */
 	if (hal_cpuSupervisorMode(&ctx->cpuCtx) == 0) {
@@ -207,6 +215,13 @@ int hal_exceptionsSetHandler(unsigned int n, excHandlerFn_t handler)
 	int ret = 0;
 	spinlock_ctx_t sc;
 
+#ifdef KERNEL_REBOOT_ON_EXCEPTION
+	/* Let page fault handler check lazy mappings */
+	if (n != EXC_PAGEFAULT) {
+		return 0;
+	}
+#endif
+
 	hal_spinlockSet(&exceptions.lock, &sc);
 
 	switch (n) {
@@ -237,7 +252,7 @@ void _hal_exceptionsInit(void)
 {
 	hal_spinlockCreate(&exceptions.lock, "exceptions.lock");
 
-	exceptions.undefHandler = exceptions_defaultHandler;
-	exceptions.abortHandler = exceptions_defaultHandler;
+	exceptions.undefHandler = NULL;
+	exceptions.abortHandler = NULL;
 	exceptions.defaultHandler = exceptions_defaultHandler;
 }
