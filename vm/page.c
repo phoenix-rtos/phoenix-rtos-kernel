@@ -385,7 +385,7 @@ void vm_pageinfo(meminfo_t *info)
 	pageinfo_t *map = info->page.map;
 
 	if (mapsz != -1) {
-		if ((mapsz < 0) || (vm_mapBelongsObjects(proc_current()->process, map, (size_t)mapsz, sizeof(map[0])) < 0)) {
+		if ((mapsz < 0) || (vm_mapBelongsObjects(proc_current()->process, map, (size_t)mapsz, sizeof(map[0]), PROT_WRITE) < 0)) {
 			return;
 		}
 	}
