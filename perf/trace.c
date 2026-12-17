@@ -30,6 +30,7 @@ static struct {
 	int startPending; /* trace_start guard flag */
 	trace_range_t ranges[PERF_TRACE_MAX_RANGES];
 	size_t nranges;
+	u32 recordedEvents;
 
 	u64 prev;
 	unsigned int flags;
@@ -39,6 +40,26 @@ static struct {
 	u64 eventDelayTsOffset; /* offset relative to startTimestamp */
 	u64 startTimestamp;
 } trace_common;
+
+
+/* always recorded events set to 0 so they don't get masked out with ~groupsToEvents() */
+static const unsigned int eventGroups[TRACE_EVENT_COUNT] = {
+	[TRACE_EVENT_INTERRUPT_ENTER - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_IRQ,
+	[TRACE_EVENT_INTERRUPT_EXIT - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_IRQ,
+	[TRACE_EVENT_THREAD_SCHEDULING - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_THREAD_PREEMPTED - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_THREAD_ENQUEUED - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_THREAD_WAKING - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_SCHED_ENTER - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_SCHED_EXIT - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_SYSCALL_ENTER - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SYSCALL,
+	[TRACE_EVENT_SYSCALL_EXIT - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SYSCALL,
+	[TRACE_EVENT_LOCK_SET_ENTER - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_LOCK,
+	[TRACE_EVENT_LOCK_SET_ACQUIRED - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_LOCK,
+	[TRACE_EVENT_LOCK_SET_EXIT - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_LOCK,
+	[TRACE_EVENT_LOCK_CLEAR - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_LOCK,
+	[TRACE_EVENT_THREAD_PRIORITY - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_PRIO,
+};
 
 
 #define TRACE_NON_MONOTONICITY (1U << 1)
@@ -154,6 +175,20 @@ void _trace_updateLockEpoch(lock_t *lock)
 }
 
 
+static u32 groupsToEvents(unsigned int groups)
+{
+	u32 i, events = 0;
+
+	for (i = 0; i < (u32)TRACE_EVENT_COUNT; i++) {
+		if ((eventGroups[i] & groups) != 0U) {
+			events |= 1UL << i;
+		}
+	}
+
+	return events;
+}
+
+
 static int _pidInRanges(int pid)
 {
 	size_t i;
@@ -235,7 +270,7 @@ static int markProcessesToTrace(void)
 static void _enableTracing(int enable)
 {
 	trace_common.running = enable;
-	atomic_store_uint(&trace_state.recorded, (enable != 0) ? ~0U : 0U, __ATOMIC_RELEASE);
+	atomic_store_uint(&trace_state.recorded, (enable != 0) ? trace_common.recordedEvents : 0U, __ATOMIC_RELEASE);
 	_hal_interruptsTrace(enable);
 }
 
@@ -249,11 +284,12 @@ static int getChannelCount(void)
 int trace_start(unsigned int flags, const trace_range_t *ranges, size_t nranges)
 {
 	trace_range_t kranges[PERF_TRACE_MAX_RANGES];
+	unsigned int excludedGroups = flags >> PERF_TRACE_FLAG_EXCLUDE_SHIFT;
 	spinlock_ctx_t sc;
 	size_t i;
 	int ret;
 
-	if (nranges > (size_t)PERF_TRACE_MAX_RANGES) {
+	if ((nranges > (size_t)PERF_TRACE_MAX_RANGES) || ((excludedGroups & ~PERF_TRACE_EVENTS_ALL) != 0U)) {
 		return -EINVAL;
 	}
 
@@ -272,6 +308,7 @@ int trace_start(unsigned int flags, const trace_range_t *ranges, size_t nranges)
 	trace_common.startPending = 1;
 	atomic_store_int(&trace_state.epoch, atomic_load_int(&trace_state.epoch, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
 	atomic_store_int(&trace_state.filter, (nranges != 0U) ? 1 : 0, __ATOMIC_RELAXED);
+	trace_common.recordedEvents = ~groupsToEvents(excludedGroups);
 	hal_memcpy(trace_common.ranges, kranges, nranges * sizeof(kranges[0]));
 	trace_common.nranges = nranges;
 	hal_spinlockClear(&trace_common.spinlock, &sc);
@@ -414,6 +451,7 @@ int _trace_init(vm_map_t *kmap)
 	trace_state.recorded = 0;
 	trace_state.filter = 0;
 	trace_state.epoch = 0;
+	trace_common.recordedEvents = 0;
 	trace_common.nranges = 0;
 
 	hal_spinlockCreate(&trace_common.spinlock, "trace.spinlock");
