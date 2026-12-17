@@ -84,6 +84,26 @@ process_t *proc_find(int pid)
 }
 
 
+int proc_setTraceEpochInRange(int lo, int hi, int epoch)
+{
+	process_t *p;
+	int n = 0;
+
+	(void)proc_lockSet(&process_common.lock);
+	p = lib_treeof(process_t, idlinkage, lib_idtreeMinimum(process_common.id.root));
+	while ((p != NULL) && (process_getPid(p) <= hi)) {
+		if (process_getPid(p) >= lo) {
+			proc_threadsSetTraceEpoch(p, epoch);
+			n++;
+		}
+		p = lib_treeof(process_t, idlinkage, lib_idtreeNext(&p->idlinkage.linkage));
+	}
+	(void)proc_lockClear(&process_common.lock);
+
+	return n;
+}
+
+
 static void process_destroy(process_t *p)
 {
 	thread_t *ghost;
@@ -184,6 +204,8 @@ int proc_start(startFn_t start, void *arg, const char *path)
 {
 	int err = EOK;
 	process_t *process;
+	thread_t *parent = proc_current();
+
 	process = vm_kmalloc(sizeof(process_t));
 	if (process == NULL) {
 		return -ENOMEM;
@@ -233,6 +255,8 @@ int proc_start(startFn_t start, void *arg, const char *path)
 	/* Initialize resources tree for mutex and cond handles */
 	_resource_init(process);
 	(void)process_alloc(process);
+
+	trace_initProcess(process, (parent != NULL) ? parent->process : NULL);
 
 	err = proc_threadCreate(process, start, NULL, PH_PRIO_DEFAULT, SIZE_KSTACK, NULL, 0, 0, (void *)arg);
 	if (err < 0) {
@@ -1837,7 +1861,7 @@ static int process_execve(thread_t *current)
 	/* Close cloexec file descriptors */
 	(void)posix_exec();
 
-	trace_eventSyscallExit((unsigned int)syscall_exec, proc_getTid(current));
+	trace_eventSyscallExit((unsigned int)syscall_exec, current);
 	process_exec(current, spawn);
 
 	/* Not reached */

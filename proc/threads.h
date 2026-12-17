@@ -105,6 +105,8 @@ typedef struct _thread_t {
 	 */
 	unsigned int cpuId;
 
+	int traceEpoch;
+
 	/* Exact split of cpuTime, charged at every user/kernel boundary */
 	time_t sysTime;
 	time_t userTime;
@@ -152,6 +154,9 @@ typedef void (*proc_threadsListFn_t)(void *arg, threadinfo_t *info);
 
 
 void proc_threadsIter(unsigned int flags, proc_threadsListFn_t cb, void *arg);
+
+
+void proc_threadsSetTraceEpoch(process_t *process, int epoch);
 
 
 int proc_threadsInfo(int tid, unsigned int flags, int n, threadinfo_t *info);

@@ -159,31 +159,31 @@ static void _threads_updateWaits(thread_t *t, int type)
 }
 
 
-static void _threads_scheduling(thread_t *t)
+static void _threads_scheduling(const thread_t *prev, thread_t *t)
 {
 	_threads_updateWaits(t, event_scheduling);
-	trace_eventThreadScheduling(proc_getTid(t));
+	trace_eventThreadScheduling(prev, t);
 }
 
 
 static void _threads_preempted(thread_t *t)
 {
 	_threads_updateWaits(t, event_preempted);
-	trace_eventThreadPreempted(proc_getTid(t));
+	trace_eventThreadPreempted(t);
 }
 
 
 static void _threads_enqueued(thread_t *t)
 {
 	_threads_updateWaits(t, event_enqueued);
-	trace_eventThreadEnqueued(proc_getTid(t));
+	trace_eventThreadEnqueued(t);
 }
 
 
 static void _threads_waking(thread_t *t)
 {
 	_threads_updateWaits(t, event_waking);
-	trace_eventThreadWaking(proc_getTid(t));
+	trace_eventThreadWaking(t);
 }
 
 
@@ -742,7 +742,7 @@ int _threads_schedule(unsigned int n, cpu_context_t *context, void *arg)
 			hal_cpuTlsSet(&selected->tls, selCtx);
 		}
 
-		_threads_scheduling(selected);
+		_threads_scheduling(current, selected);
 		hal_cpuRestore(context, selCtx);
 
 #if defined(STACK_CANARY) || !defined(NDEBUG)
@@ -894,6 +894,7 @@ int proc_threadCreate(process_t *process, startFn_t start, int *id, priority_t p
 	t->sysTime = 0;
 	t->userTime = 0;
 	t->cpuId = 0;
+	t->traceEpoch = 0;
 #ifdef CPUTIME_SPLIT_ENABLE
 	t->inKernel = 1;
 #else
@@ -937,6 +938,8 @@ int proc_threadCreate(process_t *process, startFn_t start, int *id, priority_t p
 		}
 
 		LIST_ADD_EX(&process->threads, t, procnext, procprev);
+
+		trace_initThread(t, process);
 	}
 	else {
 		hal_spinlockSet(&threads_common.spinlock, &sc);
@@ -1035,7 +1038,7 @@ static void _proc_threadSetPriority(thread_t *thread, priority_t priority)
 	}
 
 	if (priority != prev) {
-		trace_eventThreadPriority(proc_getTid(thread), priority);
+		trace_eventThreadPriority(thread, priority);
 	}
 }
 
@@ -1149,6 +1152,24 @@ void proc_threadDestroy(thread_t *t)
 		_proc_threadExit(t);
 		hal_spinlockClear(&threads_common.spinlock, &sc);
 	}
+}
+
+
+void proc_threadsSetTraceEpoch(process_t *process, int epoch)
+{
+	thread_t *t;
+	spinlock_ctx_t sc;
+
+	hal_spinlockSet(&threads_common.spinlock, &sc);
+	trace_setProcessEpoch(process, epoch);
+	t = process->threads;
+	if (t != NULL) {
+		do {
+			trace_setThreadEpoch(t, epoch);
+			t = t->procnext;
+		} while (t != process->threads);
+	}
+	hal_spinlockClear(&threads_common.spinlock, &sc);
 }
 
 
@@ -2439,14 +2460,13 @@ static int _proc_lockSetRaw(lock_t *lock, u8 interruptible, spinlock_ctx_t *scp)
 {
 	thread_t *current;
 	spinlock_ctx_t sc;
-	int ret = EOK, tid;
+	int ret = EOK;
 
 	hal_spinlockSet(&threads_common.spinlock, &sc);
 
 	current = _proc_current();
-	tid = proc_getTid(current);
 
-	_trace_eventLockSetEnter(lock, tid);
+	_trace_eventLockSetEnter(lock, current);
 
 	if ((lock->attr.type == PH_LOCK_ERRORCHECK) && (lock->owner == current)) {
 		ret = -EDEADLK;
@@ -2464,7 +2484,7 @@ static int _proc_lockSetRaw(lock_t *lock, u8 interruptible, spinlock_ctx_t *scp)
 
 	hal_spinlockClear(&threads_common.spinlock, &sc);
 
-	_trace_eventLockSetExit(lock, tid, ret);
+	_trace_eventLockSetExit(lock, current, ret);
 	return ret;
 }
 
@@ -2473,14 +2493,13 @@ static int _proc_lockSetEx(lock_t *lock, u8 interruptible, spinlock_ctx_t *scp, 
 {
 	thread_t *current;
 	spinlock_ctx_t sc;
-	int ret = EOK, tid;
+	int ret = EOK;
 
 	hal_spinlockSet(&threads_common.spinlock, &sc);
 
 	current = _proc_current();
-	tid = proc_getTid(current);
 
-	_trace_eventLockSetEnter(lock, tid);
+	_trace_eventLockSetEnter(lock, current);
 
 	if ((lock->attr.type == PH_LOCK_ERRORCHECK) && (lock->owner == current)) {
 		ret = -EDEADLK;
@@ -2512,7 +2531,7 @@ static int _proc_lockSetEx(lock_t *lock, u8 interruptible, spinlock_ctx_t *scp, 
 
 	hal_spinlockClear(&threads_common.spinlock, &sc);
 
-	_trace_eventLockSetExit(lock, tid, ret);
+	_trace_eventLockSetExit(lock, current, ret);
 	return ret;
 }
 
@@ -2589,7 +2608,7 @@ static int _proc_lockUnlock(lock_t *lock, int doForceUnlock)
 
 	current = _proc_current();
 
-	_trace_eventLockClear(lock, proc_getTid(current));
+	_trace_eventLockClear(lock, current);
 
 	LIB_ASSERT(LIST_BELONGS(&owner->locks, lock) != 0, "lock: %s, owner pid: %d, owner tid: %d, lock is not on the list",
 			lock->name, (owner->process != NULL) ? process_getPid(owner->process) : 0, proc_getTid(owner));

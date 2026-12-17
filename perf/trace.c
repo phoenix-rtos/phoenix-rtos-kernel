@@ -18,24 +18,20 @@
 #include "trace.h"
 
 
+trace_state_t trace_state;
+
+
 static struct {
-	/*
-	 * Treat `running` as atomic to reduce overhead on the kernel when the tracing is disabled
-	 * - there is only one writer at a time (perf_trace{Start,Finish}()) and multiple readers
-	 * (trace events doing trace_isRunning()). Due to eventual consistency in the readers
-	 * we may lose some events, but we may lose them anyway as the invocation of
-	 * trace_start() naturally races with kernel events occurring in the meantime.
-	 *
-	 * `running` under spinlock is always consistent.
-	 */
-	volatile int running;
 	spinlock_t spinlock;
 
 	/* guarded by spinlock */
+	int running;
 	int stopped;
 	int startPending; /* trace_start guard flag */
+	trace_range_t ranges[PERF_TRACE_MAX_RANGES];
+	size_t nranges;
+	u32 recordedEvents;
 
-	int epoch;
 	u64 prev;
 	unsigned int flags;
 
@@ -44,6 +40,26 @@ static struct {
 	u64 eventDelayTsOffset; /* offset relative to startTimestamp */
 	u64 startTimestamp;
 } trace_common;
+
+
+/* always recorded events set to 0 so they don't get masked out with ~groupsToEvents() */
+static const unsigned int eventGroups[TRACE_EVENT_COUNT] = {
+	[TRACE_EVENT_INTERRUPT_ENTER - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_IRQ,
+	[TRACE_EVENT_INTERRUPT_EXIT - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_IRQ,
+	[TRACE_EVENT_THREAD_SCHEDULING - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_THREAD_PREEMPTED - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_THREAD_ENQUEUED - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_THREAD_WAKING - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_SCHED_ENTER - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_SCHED_EXIT - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SCHED,
+	[TRACE_EVENT_SYSCALL_ENTER - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SYSCALL,
+	[TRACE_EVENT_SYSCALL_EXIT - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_SYSCALL,
+	[TRACE_EVENT_LOCK_SET_ENTER - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_LOCK,
+	[TRACE_EVENT_LOCK_SET_ACQUIRED - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_LOCK,
+	[TRACE_EVENT_LOCK_SET_EXIT - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_LOCK,
+	[TRACE_EVENT_LOCK_CLEAR - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_LOCK,
+	[TRACE_EVENT_THREAD_PRIORITY - TRACE_EVENT_FIRST] = PERF_TRACE_EVENTS_PRIO,
+};
 
 
 #define TRACE_NON_MONOTONICITY (1U << 1)
@@ -150,18 +166,55 @@ void trace_writeEvent(u8 cpuChan, u8 event, const void *data, size_t sz, u32 *ts
 
 void _trace_updateLockEpoch(lock_t *lock)
 {
-	int prev = _proc_lockSetTraceEpoch(lock, trace_common.epoch);
+	int epoch = atomic_load_int(&trace_state.epoch, __ATOMIC_RELAXED);
+	int prev = _proc_lockSetTraceEpoch(lock, epoch);
 
-	if (prev != trace_common.epoch) {
+	if (prev != epoch) {
 		_trace_eventLockName(lock);
 	}
 }
 
 
-/* WARN: eventually consistent */
-int trace_isRunning(void)
+static u32 groupsToEvents(unsigned int groups)
 {
-	return trace_common.running;
+	u32 i, events = 0;
+
+	for (i = 0; i < (u32)TRACE_EVENT_COUNT; i++) {
+		if ((eventGroups[i] & groups) != 0U) {
+			events |= 1UL << i;
+		}
+	}
+
+	return events;
+}
+
+
+static int _pidInRanges(int pid)
+{
+	size_t i;
+
+	for (i = 0; i < trace_common.nranges; i++) {
+		if ((pid >= trace_common.ranges[i].lo) && (pid <= trace_common.ranges[i].hi)) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+
+int trace_processEpoch(int pid, int parentEpoch)
+{
+	spinlock_ctx_t sc;
+	int epoch = parentEpoch;
+
+	hal_spinlockSet(&trace_common.spinlock, &sc);
+	if ((atomic_load_int(&trace_state.filter, __ATOMIC_RELAXED) != 0) && (_pidInRanges(pid) != 0)) {
+		epoch = atomic_load_int(&trace_state.epoch, __ATOMIC_RELAXED);
+	}
+	hal_spinlockClear(&trace_common.spinlock, &sc);
+
+	return epoch;
 }
 
 
@@ -190,9 +243,34 @@ static void _emitThreadinfo(void)
 }
 
 
+static int markProcessesToTrace(void)
+{
+	trace_range_t range;
+	size_t i, nranges;
+	spinlock_ctx_t sc;
+	int epoch, n;
+
+	hal_spinlockSet(&trace_common.spinlock, &sc);
+	nranges = trace_common.nranges;
+	epoch = atomic_load_int(&trace_state.epoch, __ATOMIC_RELAXED);
+	hal_spinlockClear(&trace_common.spinlock, &sc);
+
+	for (i = 0; i < nranges; i++) {
+		range = trace_common.ranges[i];
+		n = proc_setTraceEpochInRange(range.lo, range.hi, epoch);
+		if ((n == 0) && (range.lo == range.hi)) {
+			return -ESRCH;
+		}
+	}
+
+	return EOK;
+}
+
+
 static void _enableTracing(int enable)
 {
 	trace_common.running = enable;
+	atomic_store_uint(&trace_state.recorded, (enable != 0) ? trace_common.recordedEvents : 0U, __ATOMIC_RELEASE);
 	_hal_interruptsTrace(enable);
 }
 
@@ -203,10 +281,24 @@ static int getChannelCount(void)
 }
 
 
-int trace_start(unsigned int flags)
+int trace_start(unsigned int flags, const trace_range_t *ranges, size_t nranges)
 {
+	trace_range_t kranges[PERF_TRACE_MAX_RANGES];
+	unsigned int excludedGroups = flags >> PERF_TRACE_FLAG_EXCLUDE_SHIFT;
 	spinlock_ctx_t sc;
+	size_t i;
 	int ret;
+
+	if ((nranges > (size_t)PERF_TRACE_MAX_RANGES) || ((excludedGroups & ~PERF_TRACE_EVENTS_ALL) != 0U)) {
+		return -EINVAL;
+	}
+
+	for (i = 0; i < nranges; i++) {
+		kranges[i] = ranges[i];
+		if ((kranges[i].lo < 0) || (kranges[i].lo > kranges[i].hi)) {
+			return -EINVAL;
+		}
+	}
 
 	hal_spinlockSet(&trace_common.spinlock, &sc);
 	if (trace_common.running != 0 || trace_common.stopped != 0 || trace_common.startPending != 0) {
@@ -214,9 +306,17 @@ int trace_start(unsigned int flags)
 		return -EINPROGRESS;
 	}
 	trace_common.startPending = 1;
+	atomic_store_int(&trace_state.epoch, atomic_load_int(&trace_state.epoch, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
+	atomic_store_int(&trace_state.filter, (nranges != 0U) ? 1 : 0, __ATOMIC_RELAXED);
+	trace_common.recordedEvents = ~groupsToEvents(excludedGroups);
+	hal_memcpy(trace_common.ranges, kranges, nranges * sizeof(kranges[0]));
+	trace_common.nranges = nranges;
 	hal_spinlockClear(&trace_common.spinlock, &sc);
 
-	ret = _trace_bufferStart();
+	ret = markProcessesToTrace();
+	if (ret >= 0) {
+		ret = _trace_bufferStart();
+	}
 	if (ret < 0) {
 		hal_spinlockSet(&trace_common.spinlock, &sc);
 		trace_common.startPending = 0;
@@ -238,8 +338,6 @@ int trace_start(unsigned int flags)
 
 	/* Without spinlock - trace is not enabled yet, so there's no concurrent access */
 	_emitThreadinfo();
-
-	trace_common.epoch++;
 
 	hal_spinlockSet(&trace_common.spinlock, &sc);
 	trace_common.startPending = 0;
@@ -350,7 +448,11 @@ int _trace_init(vm_map_t *kmap)
 	trace_common.stopped = 0;
 	trace_common.startPending = 0;
 
-	trace_common.epoch = 0;
+	trace_state.recorded = 0;
+	trace_state.filter = 0;
+	trace_state.epoch = 0;
+	trace_common.recordedEvents = 0;
+	trace_common.nranges = 0;
 
 	hal_spinlockCreate(&trace_common.spinlock, "trace.spinlock");
 

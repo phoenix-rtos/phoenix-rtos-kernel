@@ -2263,7 +2263,7 @@ void *syscalls_dispatch(unsigned int n, u8 *ustack, cpu_context_t *ctx)
 
 	proc_cpuTimeKernelEnter(thread);
 
-	trace_eventSyscallEnter(n, proc_getTid(thread));
+	trace_eventSyscallEnter(n, thread);
 
 	/* parasoft-suppress-next-line MISRAC2012-RULE_11_1 MISRAC2012-RULE_11_8 "Related to previous suppression" */
 	retval = ((void *(*)(u8 *arg))syscalls[n])(ustack);
@@ -2271,7 +2271,7 @@ void *syscalls_dispatch(unsigned int n, u8 *ustack, cpu_context_t *ctx)
 	/* after forking child returns with same stack but in different thread */
 	thread = proc_current();
 
-	trace_eventSyscallExit(n, proc_getTid(thread));
+	trace_eventSyscallExit(n, thread);
 
 	if (thread->exit == 0U) {
 		threads_setupUserReturn(retval, ctx);
