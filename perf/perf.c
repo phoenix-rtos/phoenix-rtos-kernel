@@ -27,7 +27,10 @@ int perf_start(perf_mode_t mode, unsigned flags, void *arg, size_t sz)
 {
 	switch (mode) {
 		case perf_mode_trace:
-			return trace_start(flags);
+			if (((sz % sizeof(trace_range_t)) != 0U) || ((arg == NULL) && (sz != 0U)) || (((ptr_t)arg % sizeof(int)) != 0U)) {
+				return -EINVAL;
+			}
+			return trace_start(flags, arg, sz / sizeof(trace_range_t));
 		default:
 			return -ENOSYS;
 	}

@@ -68,6 +68,8 @@ typedef struct _process_t {
 	time_t sysTime;
 	time_t userTime;
 
+	int traceEpoch; /* inherited by process' new threads and children */
+
 	struct _port_t *ports;
 
 	idtree_t resources;
@@ -98,6 +100,9 @@ void process_getName(const process_t *process, char *buf, size_t sz);
 
 
 process_t *proc_find(int pid);
+
+
+int proc_setTraceEpochInRange(int lo, int hi, int epoch);
 
 
 int proc_put(process_t *p);

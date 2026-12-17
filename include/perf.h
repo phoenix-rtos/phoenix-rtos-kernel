@@ -25,4 +25,13 @@ typedef enum { trace_channel_meta, trace_channel_event, trace_channel_count } tr
 #define PERF_TRACE_FLAG_ROLLING (1U << 0) /* treat event channel as rolling window */
 
 
+typedef struct {
+	int lo; /* lowest pid, inclusive */
+	int hi; /* highest pid, inclusive */
+} trace_range_t;
+
+
+#define PERF_TRACE_MAX_RANGES 16
+
+
 #endif

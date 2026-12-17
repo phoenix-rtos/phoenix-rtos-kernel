@@ -24,6 +24,9 @@
 #include "trace.h"
 
 
+#define TRACE_TID_UNTRACED 0xffffU
+
+
 /* NOTE: must mirror tsdl/metadata event IDs. */
 enum {
 	TRACE_EVENT_INTERRUPT_ENTER = 0x20,
@@ -47,6 +50,8 @@ enum {
 	TRACE_EVENT_PROCESS_KILL = 0x32,
 	TRACE_EVENT_PROCESS_EXEC = 0x33,
 };
+
+
 #define TRACE_EVENT_FIRST TRACE_EVENT_INTERRUPT_ENTER
 #define TRACE_EVENT_COUNT (TRACE_EVENT_PROCESS_EXEC - TRACE_EVENT_FIRST + 1)
 
@@ -67,6 +72,7 @@ void _trace_updateLockEpoch(lock_t *lock);
  */
 typedef struct {
 	unsigned int recorded; /* Bit (id - TRACE_EVENT_FIRST) of each recorded event, 0 when tracing is off */
+	int filter;            /* If nonzero, restricts trace to threads with trace epoch equal to `epoch` */
 	int epoch;
 } trace_state_t;
 
@@ -84,21 +90,69 @@ static inline int trace_isRecorded(u8 event)
 }
 
 
-#define TRACE_EVENT_BODY_CHAN(chan, event_id, ev, ts, ...) \
+static inline int trace_isTraced(int epoch)
+{
+	if (atomic_load_int(&trace_state.filter, __ATOMIC_RELAXED) == 0) {
+		return 1;
+	}
+	return (epoch == atomic_load_int(&trace_state.epoch, __ATOMIC_RELAXED)) ? 1 : 0;
+}
+
+
+static inline int trace_threadEpoch(const thread_t *t)
+{
+	return atomic_load_int(&t->traceEpoch, __ATOMIC_RELAXED);
+}
+
+
+static inline void trace_setThreadEpoch(thread_t *t, int epoch)
+{
+	atomic_store_int(&t->traceEpoch, epoch, __ATOMIC_RELAXED);
+}
+
+
+static inline void trace_setProcessEpoch(process_t *process, int epoch)
+{
+	atomic_store_int(&process->traceEpoch, epoch, __ATOMIC_RELAXED);
+}
+
+
+static inline void trace_initProcess(process_t *process, const process_t *parent)
+{
+	int parentEpoch = (parent != NULL) ? atomic_load_int(&parent->traceEpoch, __ATOMIC_RELAXED) : 0;
+	trace_setProcessEpoch(process, trace_processEpoch(process_getPid(process), parentEpoch));
+}
+
+
+static inline void trace_initThread(thread_t *t, const process_t *process)
+{
+	trace_setThreadEpoch(t, atomic_load_int(&process->traceEpoch, __ATOMIC_RELAXED));
+}
+
+
+#define TRACE_EVENT_BODY_CHAN_IF(chan, traced, event_id, ev, ts, ...) \
 	do { \
 		if (trace_isRecorded(event_id) == 0) { \
+			return; \
+		} \
+		__atomic_thread_fence(__ATOMIC_ACQUIRE); \
+		if ((traced) == 0) { \
 			return; \
 		} \
 		__VA_ARGS__ trace_writeEvent((chan), (event_id), &(ev), sizeof(ev), (ts)); \
 	} while (0)
 
+#define TRACE_EVENT_BODY_CHAN(chan, event_id, ev, ts, ...) TRACE_EVENT_BODY_CHAN_IF((chan), 1, (event_id), (ev), (ts), __VA_ARGS__)
+
 
 /*
- * NOTE: The ev structure passed to PERF_{META,EVENT}_BODY must match the
- * field struct declared in the tsdl/metadata for a given event_id.
+ * NOTE: The ev structure passed to PERF_{META,EVENT,THREAD_EVENT}_BODY must
+ * match the field struct declared in the tsdl/metadata for a given event_id.
  */
 #define TRACE_META_BODY(event_id, ev, ts, ...)  TRACE_EVENT_BODY_CHAN((u8)(trace_channel_meta), (event_id), (ev), (ts), __VA_ARGS__)
 #define TRACE_EVENT_BODY(event_id, ev, ts, ...) TRACE_EVENT_BODY_CHAN((u8)(trace_channel_event), (event_id), (ev), (ts), __VA_ARGS__)
+#define TRACE_THREAD_EVENT_BODY(t, event_id, ev, ts, ...) \
+	TRACE_EVENT_BODY_CHAN_IF((u8)(trace_channel_event), trace_isTraced(trace_threadEpoch(t)), (event_id), (ev), (ts), __VA_ARGS__)
 
 
 /* assumes lock->spinlock is set */
@@ -124,23 +178,23 @@ static inline void _trace_eventLockName(const lock_t *lock)
 
 
 /* assumes lock->spinlock is set */
-static inline void _trace_eventLockSetEnter(lock_t *lock, int tid)
+static inline void _trace_eventLockSetEnter(lock_t *lock, const thread_t *t)
 {
 	struct {
 		u16 tid;
 		u32 lid;
 	} __attribute__((packed)) ev;
 
-	TRACE_EVENT_BODY(TRACE_EVENT_LOCK_SET_ENTER, ev, NULL, {
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_LOCK_SET_ENTER, ev, NULL, {
 		_trace_updateLockEpoch(lock);
-		ev.tid = (u16)tid;
+		ev.tid = (u16)proc_getTid(t);
 		ev.lid = (u32)(ptr_t)lock;
 	});
 }
 
 
 /* assumes lock->spinlock is set */
-static inline void _trace_eventLockSetExit(lock_t *lock, int tid, int ret)
+static inline void _trace_eventLockSetExit(lock_t *lock, const thread_t *t, int ret)
 {
 	struct {
 		u16 tid;
@@ -148,17 +202,17 @@ static inline void _trace_eventLockSetExit(lock_t *lock, int tid, int ret)
 	} __attribute__((packed)) ev;
 	u32 ts = 0;
 
-	TRACE_EVENT_BODY(TRACE_EVENT_LOCK_SET_EXIT, ev, &ts, {
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_LOCK_SET_EXIT, ev, &ts, {
 		_trace_updateLockEpoch(lock);
-		ev.tid = (u16)tid;
+		ev.tid = (u16)proc_getTid(t);
 		ev.lid = (u32)(ptr_t)lock;
 	});
 
 	if (ret == EOK) {
 		/* reuse lock_set_exit timestamp so that there is no gap between events */
-		TRACE_EVENT_BODY(TRACE_EVENT_LOCK_SET_ACQUIRED, ev, &ts, {
+		TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_LOCK_SET_ACQUIRED, ev, &ts, {
 			/* epoch already updated */
-			ev.tid = (u16)tid;
+			ev.tid = (u16)proc_getTid(t);
 			ev.lid = (u32)(ptr_t)lock;
 		});
 	}
@@ -166,16 +220,16 @@ static inline void _trace_eventLockSetExit(lock_t *lock, int tid, int ret)
 
 
 /* assumes lock->spinlock is set */
-static inline void _trace_eventLockClear(lock_t *lock, int tid)
+static inline void _trace_eventLockClear(lock_t *lock, const thread_t *t)
 {
 	struct {
 		u16 tid;
 		u32 lid;
 	} __attribute__((packed)) ev;
 
-	TRACE_EVENT_BODY(TRACE_EVENT_LOCK_CLEAR, ev, NULL, {
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_LOCK_CLEAR, ev, NULL, {
 		_trace_updateLockEpoch(lock);
-		ev.tid = (u16)tid;
+		ev.tid = (u16)proc_getTid(t);
 		ev.lid = (u32)(ptr_t)lock;
 	});
 }
@@ -197,31 +251,41 @@ MAYBE_UNUSED static inline void trace_eventInterruptExit(unsigned int n)
 }
 
 
-static inline void trace_eventThreadScheduling(int tid)
+static inline void trace_eventThreadScheduling(const thread_t *prev, const thread_t *t)
 {
 	u16 ev = 0;
-	TRACE_EVENT_BODY(TRACE_EVENT_THREAD_SCHEDULING, ev, NULL, { ev = (u16)tid; });
+	TRACE_EVENT_BODY(TRACE_EVENT_THREAD_SCHEDULING, ev, NULL, {
+		if (trace_isTraced(trace_threadEpoch(t)) != 0) {
+			ev = (u16)proc_getTid(t);
+		}
+		else if ((prev == NULL) || (trace_isTraced(trace_threadEpoch(prev)) != 0)) {
+			ev = (u16)TRACE_TID_UNTRACED;
+		}
+		else {
+			return;
+		}
+	});
 }
 
 
-static inline void trace_eventThreadPreempted(int tid)
+static inline void trace_eventThreadPreempted(const thread_t *t)
 {
 	u16 ev = 0;
-	TRACE_EVENT_BODY(TRACE_EVENT_THREAD_PREEMPTED, ev, NULL, { ev = (u16)tid; });
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_THREAD_PREEMPTED, ev, NULL, { ev = (u16)proc_getTid(t); });
 }
 
 
-static inline void trace_eventThreadEnqueued(int tid)
+static inline void trace_eventThreadEnqueued(const thread_t *t)
 {
 	u16 ev = 0;
-	TRACE_EVENT_BODY(TRACE_EVENT_THREAD_ENQUEUED, ev, NULL, { ev = (u16)tid; });
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_THREAD_ENQUEUED, ev, NULL, { ev = (u16)proc_getTid(t); });
 }
 
 
-static inline void trace_eventThreadWaking(int tid)
+static inline void trace_eventThreadWaking(const thread_t *t)
 {
 	u16 ev = 0;
-	TRACE_EVENT_BODY(TRACE_EVENT_THREAD_WAKING, ev, NULL, { ev = (u16)tid; });
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_THREAD_WAKING, ev, NULL, { ev = (u16)proc_getTid(t); });
 }
 
 
@@ -263,14 +327,14 @@ static inline void trace_eventThreadEnd(const thread_t *t)
 		u16 tid;
 	} __attribute__((packed)) ev;
 
-	TRACE_EVENT_BODY(TRACE_EVENT_THREAD_END, ev, NULL, {
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_THREAD_END, ev, NULL, {
 		ev.pid = (u16)process_getPid(t->process);
 		ev.tid = (u16)proc_getTid(t);
 	});
 }
 
 
-static inline void trace_eventSyscallEnter(unsigned int n, int tid)
+static inline void trace_eventSyscallEnter(unsigned int n, const thread_t *t)
 {
 	struct {
 		u8 n;
@@ -278,23 +342,23 @@ static inline void trace_eventSyscallEnter(unsigned int n, int tid)
 	} __attribute__((packed)) ev;
 
 	_Static_assert((u64)syscall_count <= (1UL << 8U * sizeof(u8)) - 1UL, "u8 is too small for syscall ID");
-	TRACE_EVENT_BODY(TRACE_EVENT_SYSCALL_ENTER, ev, NULL, {
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_SYSCALL_ENTER, ev, NULL, {
 		ev.n = (u8)n;
-		ev.tid = (u16)tid;
+		ev.tid = (u16)proc_getTid(t);
 	});
 }
 
 
-static inline void trace_eventSyscallExit(unsigned int n, int tid)
+static inline void trace_eventSyscallExit(unsigned int n, const thread_t *t)
 {
 	struct {
 		u8 n;
 		u16 tid;
 	} __attribute__((packed)) ev;
 
-	TRACE_EVENT_BODY(TRACE_EVENT_SYSCALL_EXIT, ev, NULL, {
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_SYSCALL_EXIT, ev, NULL, {
 		ev.n = (u8)n;
-		ev.tid = (u16)tid;
+		ev.tid = (u16)proc_getTid(t);
 	});
 }
 
@@ -313,15 +377,15 @@ static inline void trace_eventSchedExit(unsigned int cpuId)
 }
 
 
-static inline void trace_eventThreadPriority(int tid, priority_t priority)
+static inline void trace_eventThreadPriority(const thread_t *t, priority_t priority)
 {
 	struct {
 		u16 tid;
 		s8 priority;
 	} __attribute__((packed)) ev;
 
-	TRACE_EVENT_BODY(TRACE_EVENT_THREAD_PRIORITY, ev, NULL, {
-		ev.tid = (u16)tid;
+	TRACE_THREAD_EVENT_BODY(t, TRACE_EVENT_THREAD_PRIORITY, ev, NULL, {
+		ev.tid = (u16)proc_getTid(t);
 		ev.priority = (s8)priority;
 	});
 }
