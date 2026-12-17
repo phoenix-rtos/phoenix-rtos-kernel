@@ -89,7 +89,7 @@ static struct {
 	thread_t *reaper;
 
 	/* Debug */
-	unsigned char stackCanary[16];
+	unsigned char stackCanary[STACK_CANARY_SIZE];
 	time_t prev;
 } threads_common;
 
