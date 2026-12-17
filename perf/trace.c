@@ -18,24 +18,17 @@
 #include "trace.h"
 
 
+trace_state_t trace_state;
+
+
 static struct {
-	/*
-	 * Treat `running` as atomic to reduce overhead on the kernel when the tracing is disabled
-	 * - there is only one writer at a time (perf_trace{Start,Finish}()) and multiple readers
-	 * (trace events doing trace_isRunning()). Due to eventual consistency in the readers
-	 * we may lose some events, but we may lose them anyway as the invocation of
-	 * trace_start() naturally races with kernel events occurring in the meantime.
-	 *
-	 * `running` under spinlock is always consistent.
-	 */
-	volatile int running;
 	spinlock_t spinlock;
 
 	/* guarded by spinlock */
+	int running;
 	int stopped;
 	int startPending; /* trace_start guard flag */
 
-	int epoch;
 	u64 prev;
 	unsigned int flags;
 
@@ -150,18 +143,12 @@ void trace_writeEvent(u8 cpuChan, u8 event, const void *data, size_t sz, u32 *ts
 
 void _trace_updateLockEpoch(lock_t *lock)
 {
-	int prev = _proc_lockSetTraceEpoch(lock, trace_common.epoch);
+	int epoch = atomic_load_int(&trace_state.epoch, __ATOMIC_RELAXED);
+	int prev = _proc_lockSetTraceEpoch(lock, epoch);
 
-	if (prev != trace_common.epoch) {
+	if (prev != epoch) {
 		_trace_eventLockName(lock);
 	}
-}
-
-
-/* WARN: eventually consistent */
-int trace_isRunning(void)
-{
-	return trace_common.running;
 }
 
 
@@ -193,6 +180,7 @@ static void _emitThreadinfo(void)
 static void _enableTracing(int enable)
 {
 	trace_common.running = enable;
+	atomic_store_uint(&trace_state.recorded, (enable != 0) ? ~0U : 0U, __ATOMIC_RELEASE);
 	_hal_interruptsTrace(enable);
 }
 
@@ -239,7 +227,7 @@ int trace_start(unsigned int flags)
 	/* Without spinlock - trace is not enabled yet, so there's no concurrent access */
 	_emitThreadinfo();
 
-	trace_common.epoch++;
+	atomic_store_int(&trace_state.epoch, atomic_load_int(&trace_state.epoch, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
 
 	hal_spinlockSet(&trace_common.spinlock, &sc);
 	trace_common.startPending = 0;
@@ -350,7 +338,8 @@ int _trace_init(vm_map_t *kmap)
 	trace_common.stopped = 0;
 	trace_common.startPending = 0;
 
-	trace_common.epoch = 0;
+	trace_state.recorded = 0;
+	trace_state.epoch = 0;
 
 	hal_spinlockCreate(&trace_common.spinlock, "trace.spinlock");
 

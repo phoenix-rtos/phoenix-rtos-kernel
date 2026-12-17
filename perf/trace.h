@@ -32,7 +32,4 @@ int trace_stop(void);
 int trace_finish(void);
 
 
-int trace_isRunning(void);
-
-
 #endif

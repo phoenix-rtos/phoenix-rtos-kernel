@@ -47,6 +47,8 @@ enum {
 	TRACE_EVENT_PROCESS_KILL = 0x32,
 	TRACE_EVENT_PROCESS_EXEC = 0x33,
 };
+#define TRACE_EVENT_FIRST TRACE_EVENT_INTERRUPT_ENTER
+#define TRACE_EVENT_COUNT (TRACE_EVENT_PROCESS_EXEC - TRACE_EVENT_FIRST + 1)
 
 
 void trace_writeEvent(u8 cpuChan, u8 event, const void *data, size_t sz, u32 *ts);
@@ -59,9 +61,32 @@ void trace_writeEvent(u8 cpuChan, u8 event, const void *data, size_t sz, u32 *ts
 void _trace_updateLockEpoch(lock_t *lock);
 
 
+/*
+ * WARN: eventually consistent - events racing with trace_start() or
+ * trace_stop() may be lost.
+ */
+typedef struct {
+	unsigned int recorded; /* Bit (id - TRACE_EVENT_FIRST) of each recorded event, 0 when tracing is off */
+	int epoch;
+} trace_state_t;
+
+
+_Static_assert(TRACE_EVENT_COUNT <= 8 * sizeof(((trace_state_t *)0)->recorded), "trace_state.recorded too small for event ids");
+
+
+extern trace_state_t trace_state;
+
+
+static inline int trace_isRecorded(u8 event)
+{
+	unsigned int recorded = atomic_load_uint(&trace_state.recorded, __ATOMIC_RELAXED);
+	return ((recorded & (1U << ((u32)event - (u32)TRACE_EVENT_FIRST))) != 0U) ? 1 : 0;
+}
+
+
 #define TRACE_EVENT_BODY_CHAN(chan, event_id, ev, ts, ...) \
 	do { \
-		if (trace_isRunning() == 0) { \
+		if (trace_isRecorded(event_id) == 0) { \
 			return; \
 		} \
 		__VA_ARGS__ trace_writeEvent((chan), (event_id), &(ev), sizeof(ev), (ts)); \
