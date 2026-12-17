@@ -207,4 +207,49 @@ event {
 	};
 };
 
+event {
+	name = msg_send_enter;
+	id = 0x34;
+	fields := struct {
+		u16 tid;
+		u32 port;
+		u32 mid;
+		u16 dst_pid; /* port owner, 0 if kernel */
+		u32 mtype;
+		u32 isize;
+		u32 osize;
+	};
+};
+
+event {
+	name = msg_send_exit;
+	id = 0x35;
+	fields := struct {
+		u16 tid;
+		u32 mid;
+		i32 err;
+	};
+};
+
+event {
+	name = msg_recv;
+	id = 0x36;
+	fields := struct {
+		u16 tid;
+		u32 port;
+		u32 mid;
+	};
+};
+
+event {
+	name = msg_respond;
+	id = 0x37;
+	fields := struct {
+		u16 tid;
+		u32 port;
+		u32 mid;
+		i32 err;
+	};
+};
+
 // vim:noexpandtab:ts=2:sw=2
