@@ -14,6 +14,7 @@
 
 #include "hal/hal.h"
 #include "lib/lib.h"
+#include "lib/assert.h"
 #include "map.h"
 #include "zone.h"
 #include "include/errno.h"
@@ -274,7 +275,7 @@ void vm_kmallocDump(void)
 }
 
 
-int _kmalloc_init(void)
+void _kmalloc_init(void)
 {
 	unsigned int hdridx, i;
 	size_t blocksz;
@@ -288,10 +289,8 @@ int _kmalloc_init(void)
 	if (hal_cpuGetFirstBit(sizeof(vm_zone_t)) < hdridx) {
 		hdridx++;
 	}
-	if (hdridx >= sizeof(kmalloc_common.sizes) / sizeof(vm_zone_t *)) {
-		lib_printf("BAD HDRIDX!\n");
-		return -1;
-	}
+
+	LIB_ASSERT_ALWAYS(hdridx < sizeof(kmalloc_common.sizes) / sizeof(vm_zone_t *), "Bad hdridx");
 
 	/* Initialize sizes */
 	for (i = 0; i < sizeof(kmalloc_common.sizes) / sizeof(vm_zone_t *); i++) {
@@ -316,5 +315,4 @@ int _kmalloc_init(void)
 
 	lib_printf("(%d*%d) %d\n", kmalloc_common.hdrblocks, sizeof(vm_zone_t), kmalloc_common.hdrblocks * sizeof(vm_zone_t));
 
-	return 0;
 }
