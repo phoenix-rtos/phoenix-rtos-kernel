@@ -34,6 +34,8 @@
 typedef void (*sigtrampolineFn_t)(void);
 
 
+#define PROCESS_RELOC_MAX 8U
+
 typedef struct _process_t {
 	lock_t lock;
 
@@ -47,6 +49,10 @@ typedef struct _process_t {
 	char **envp;
 	idnode_t idlinkage;
 
+#ifdef NOMMU
+	void *reloc[PROCESS_RELOC_MAX];
+#endif
+
 	vm_map_t map;
 	map_entry_t *entries;
 	vm_map_t *mapp;
@@ -54,6 +60,7 @@ typedef struct _process_t {
 	pmap_t *pmapp;
 	int exit;
 
+	unsigned int coredump : 1;
 	unsigned int lazy : 1;
 	unsigned int posix : 1;
 
@@ -134,6 +141,9 @@ int proc_vfork(void);
 
 
 void proc_vforkedDied(struct _thread_t *thread, int state);
+
+
+struct _thread_t *proc_vforkParent(const struct _thread_t *thread);
 
 
 int proc_fork(void);

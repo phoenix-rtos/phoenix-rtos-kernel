@@ -656,6 +656,8 @@ s_wovfl_done:
 
 	/* for signal handling: */
 	sub %sp, CPU_CTX_SIZE, %sp
+	/* savesp = 0 marks syscall context for coredump */
+	st  %g0, [%sp + 0x00]
 	st  %l0, [%sp + 0x08] /* psr */
 	add %l2, 4, %l3
 	st  %l2, [%sp + 0x0c] /* pc */

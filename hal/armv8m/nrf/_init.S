@@ -116,9 +116,8 @@ _syscall_dispatch:
 	/* Fix PC LSB not being set */
 	orr r7, r7, #1
 
-	/* Store hardware saved registers on kernel stack */
-	add r10, r10, #(5 * 4)
-	stm r10, {r6-r8} /* lr, pc, psr */
+	/* Store whole hardware saved context on kernel stack */
+	stm r10, {r1-r8} /* r0-r3, r12, lr, pc, psr */
 
 	/* Copy arguments back to the user stack */
 	stmdb r0!, {r1-r4}
