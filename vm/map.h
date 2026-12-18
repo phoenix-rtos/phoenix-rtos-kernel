@@ -139,7 +139,7 @@ static inline int vm_mapBelongsObjects(const struct _process_t *proc, const void
 }
 
 
-int _map_init(vm_map_t *kmap, struct _vm_object_t *kernel, void **bss, void **top);
+void _map_init(vm_map_t *kmap, struct _vm_object_t *kernel, void **bss, void **top);
 
 
 #endif

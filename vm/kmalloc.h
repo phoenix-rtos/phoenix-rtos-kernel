@@ -44,7 +44,7 @@ void vm_kmallocGetStats(size_t *allocsz);
 void vm_kmallocDump(void);
 
 
-int _kmalloc_init(void);
+void _kmalloc_init(void);
 
 
 #endif
