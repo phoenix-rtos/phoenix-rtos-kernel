@@ -93,6 +93,7 @@ static void *msg_map(int dir, kmsg_t *kmsg, void *data, size_t size, process_t *
 		return NULL;
 	}
 
+	/* FIXME: mapped region can span across multiple map entries with different flags */
 	if (pmap_belongs(&srcmap->pmap, data) != 0) {
 		err = vm_mapFlags(srcmap, data);
 	}

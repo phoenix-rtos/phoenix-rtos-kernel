@@ -684,7 +684,7 @@ int vm_mapFlags(vm_map_t *map, void *vaddr)
 
 	(void)proc_lockSet(&map->lock);
 
-	t.vaddr = vaddr;
+	t.vaddr = (void *)((ptr_t)vaddr & ~(SIZE_PAGE - 1U));
 	t.size = SIZE_PAGE;
 
 	e = lib_treeof(map_entry_t, linkage, lib_rbFind(&map->tree, &t.linkage));
