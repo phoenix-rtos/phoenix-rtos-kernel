@@ -7,7 +7,7 @@
  *
  * Copyright 2020, 2025 Phoenix Systems
  * Copyright 2026 Apator Metrix
- * Author: Aleksander Kaminski, Pawel Pisarczyk, Jacek Maksymowicz, Mateusz Karcz
+ * Author: Aleksander Kaminski, Pawel Pisarczyk, Jacek Maksymowicz, Mateusz Karcz, Pawel Juszczyk
  *
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -64,6 +64,10 @@
 #else
 #define RCC_BDCR_RTCSEL_VAL  2U
 #define RCC_RTC_PREDIV_S_VAL (250UL - 1UL)
+#endif
+
+#if !defined(USE_SMPS_CORE_SUPPLY)
+#define USE_SMPS_CORE_SUPPLY 0
 #endif
 
 /*
@@ -1023,6 +1027,15 @@ void _stm32_init(void)
 	v &= ~(0x7UL << 4); /* Clear PPRE3 */
 	v |= (0x4UL << 4);  /* Set PPRE3 to 2 */
 	*(stm32_common.rcc + rcc_cfgr3) = v;
+
+#if USE_SMPS_CORE_SUPPLY
+	/* Select the SMPS step-down converter as core regulator (PWR_CR3 REGSEL).
+	 * Enabled at build time from board_config.h; available only on SMPS packages.
+	 * When not defined, the LDO (reset default) is kept.
+	 */
+	*(stm32_common.pwr + pwr_cr3) |= (1U << 1); /* REGSEL = SMPS */
+	hal_cpuDataMemoryBarrier();
+#endif
 
 	(void)_stm32_rccSetCPUClock(RCC_DEFAULT_CPU_CLOCK);
 
