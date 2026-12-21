@@ -47,7 +47,7 @@ void _vm_init(vm_map_t *kmap, vm_object_t *kernel)
 	_zone_init(kmap, kernel, &vm.bss, &vm.top);
 	_kmalloc_init();
 
-	(void)_object_init(kmap, kernel);
+	_object_init(kmap, kernel);
 	_amap_init(kmap, kernel);
 
 	return;
