@@ -33,6 +33,8 @@ static struct {
 
 	unsigned int zonehdrs;
 	lock_t lock;
+
+	unsigned int hdridx;
 } kmalloc_common;
 
 
@@ -54,6 +56,18 @@ static int kmalloc_zone_cmp(rbnode_t *n1, rbnode_t *n2)
 	}
 
 	return -1;
+}
+
+
+static inline unsigned int _kmalloc_roundBlockSize(unsigned int sz)
+{
+	unsigned int idx = hal_cpuGetLastBit(sz);
+
+	if (hal_cpuGetFirstBit(sz) < idx) {
+		idx++;
+	}
+
+	return idx;
 }
 
 
@@ -146,7 +160,7 @@ static int _kmalloc_addZone(u8 hdridx, u8 idx)
 
 void *vm_kmalloc(size_t size)
 {
-	u8 idx, hdridx;
+	u8 idx;
 	void *b = NULL;
 	vm_zone_t *z;
 	int err = EOK;
@@ -154,40 +168,23 @@ void *vm_kmalloc(size_t size)
 	/* Establish minimal size */
 	size = size < 16U ? 16U : size;
 
-	idx = (u8)hal_cpuGetLastBit(size);
-	/* parasoft-begin-suppress MISRAC2012-RULE_14_3 "conditional compilation" */
-	if ((u8)hal_cpuGetFirstBit(size) < idx) {
-		idx++;
-	}
-	if (idx >= sizeof(kmalloc_common.sizes) / sizeof(vm_zone_t *)) {
-		return NULL;
-	}
-	/* parasoft-end-suppress MISRAC2012-RULE_14_3 */
-
-	hdridx = (u8)hal_cpuGetLastBit(sizeof(vm_zone_t));
-	if ((u8)hal_cpuGetFirstBit(sizeof(vm_zone_t)) < hdridx) {
-		hdridx++;
-	}
-	if (hdridx >= sizeof(kmalloc_common.sizes) / sizeof(vm_zone_t *)) {
-		return NULL;
-	}
-
+	idx = (u8)_kmalloc_roundBlockSize(size);
 	(void)proc_lockSet(&kmalloc_common.lock);
 
 	if (kmalloc_common.hdrblocks == 1U) {
-		err = _kmalloc_addZone(hdridx, hdridx);
+		err = _kmalloc_addZone(kmalloc_common.hdridx, kmalloc_common.hdridx);
 	}
 
 	if (err == EOK) {
 		z = kmalloc_common.sizes[idx];
 		if (z == NULL) {
-			err = _kmalloc_addZone(hdridx, idx);
+			err = _kmalloc_addZone(kmalloc_common.hdridx, idx);
 		}
 	}
 
 	/* Alloc new fragment */
 	if (err == EOK) {
-		b = _kmalloc_alloc(hdridx, idx);
+		b = _kmalloc_alloc(kmalloc_common.hdridx, idx);
 	}
 
 	(void)proc_lockClear(&kmalloc_common.lock);
@@ -226,22 +223,10 @@ static void *_kmalloc_freeAtom(u8 hdridx, void *p)
 
 void vm_kfree(void *p)
 {
-	u8 hdridx;
-
-	hdridx = (u8)hal_cpuGetLastBit(sizeof(vm_zone_t));
-	/* parasoft-begin-suppress MISRAC2012-RULE_14_3 "conditional compilation" */
-	if ((u8)hal_cpuGetFirstBit(sizeof(vm_zone_t)) < hdridx) {
-		hdridx++;
-	}
-	if (hdridx >= sizeof(kmalloc_common.sizes) / sizeof(vm_zone_t *)) {
-		return;
-	}
-	/* parasoft-end-suppress MISRAC2012-RULE_14_3 */
-
 	(void)proc_lockSet(&kmalloc_common.lock);
 
 	while (p != NULL) {
-		p = _kmalloc_freeAtom(hdridx, p);
+		p = _kmalloc_freeAtom(kmalloc_common.hdridx, p);
 	}
 
 	(void)proc_lockClear(&kmalloc_common.lock);
@@ -285,11 +270,7 @@ void _kmalloc_init(void)
 
 	(void)proc_lockInit(&kmalloc_common.lock, &proc_lockAttrDefault, "kmalloc.common");
 
-	hdridx = hal_cpuGetLastBit(sizeof(vm_zone_t));
-	if (hal_cpuGetFirstBit(sizeof(vm_zone_t)) < hdridx) {
-		hdridx++;
-	}
-
+	hdridx = _kmalloc_roundBlockSize(sizeof(vm_zone_t));
 	LIB_ASSERT_ALWAYS(hdridx < sizeof(kmalloc_common.sizes) / sizeof(vm_zone_t *), "Bad hdridx");
 
 	/* Initialize sizes */
@@ -312,6 +293,7 @@ void _kmalloc_init(void)
 
 	kmalloc_common.allocsz = 0;
 	kmalloc_common.hdrblocks = kmalloc_common.firstzone.blocks;
+	kmalloc_common.hdridx = hdridx;
 
 	lib_printf("(%d*%d) %d\n", kmalloc_common.hdrblocks, sizeof(vm_zone_t), kmalloc_common.hdrblocks * sizeof(vm_zone_t));
 
