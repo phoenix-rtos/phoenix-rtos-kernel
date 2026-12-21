@@ -1,0 +1,32 @@
+proc/threads.c
+  s_3753f06efbafaf::t_63cf9eb8fc894b 1049-1051,1061-1064
+  s_3753f06efbafaf::t_00c29df942a658 893,1065-1076,1121-1123,2455,2465,2541,2552,2694-2695
+  s_53cb0821290627::t_db7307c6a05353 45-47
+  s_53cb0821290627::t_c09f0e54c2ee45 1044-1048,1052-1060
+proc/threads.h
+  s_3753f06efbafaf::t_0904a10a743474 71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a9763e64d4a3211944ed16fec8d4834dbec992aa",
+  "prompts": {},
+  "sessions": {
+    "s_3753f06efbafaf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9bf0d1f3-ca6e-4e65-a2d6-7b564488b5fa",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Marek Białowąs <marek.bialowas@phoenix-rtos.com>"
+    },
+    "s_53cb0821290627": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "31f4bf46-59af-4701-9a1b-bfcd3e9a4e68",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}
