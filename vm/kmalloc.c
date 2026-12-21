@@ -178,7 +178,7 @@ void *vm_kmalloc(size_t size)
 		err = _kmalloc_addZone(hdridx, hdridx);
 	}
 
-	if (err == 0) {
+	if (err == EOK) {
 		z = kmalloc_common.sizes[idx];
 		if (z == NULL) {
 			err = _kmalloc_addZone(hdridx, idx);
@@ -186,7 +186,7 @@ void *vm_kmalloc(size_t size)
 	}
 
 	/* Alloc new fragment */
-	if (err == 0) {
+	if (err == EOK) {
 		b = _kmalloc_alloc(hdridx, idx);
 	}
 
