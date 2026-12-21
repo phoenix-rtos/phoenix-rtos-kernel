@@ -186,13 +186,13 @@ struct _pmap_t;
 
 static inline void hal_cpuDisableInterrupts(void)
 {
-	__asm__ volatile("csrc sstatus, 2");
+	__asm__ volatile("csrc sstatus, 2" ::: "memory");
 }
 
 
 static inline void hal_cpuEnableInterrupts(void)
 {
-	__asm__ volatile("csrs sstatus, 2");
+	__asm__ volatile("csrs sstatus, 2" ::: "memory");
 }
 
 
