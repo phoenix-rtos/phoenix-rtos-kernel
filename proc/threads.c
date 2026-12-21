@@ -1011,6 +1011,7 @@ static void _proc_threadSetPriority(thread_t *thread, priority_t priority)
 {
 	unsigned int i;
 	int onReadyList = 0;
+	priority_t prev = thread->priority;
 
 	/* Don't allow decreasing the priority below base level */
 	if (priority > thread->priorityBase) {
@@ -1038,7 +1039,9 @@ static void _proc_threadSetPriority(thread_t *thread, priority_t priority)
 		thread->priority = priority;
 	}
 
-	trace_eventThreadPriority(proc_getTid(thread), thread->priority);
+	if (priority != prev) {
+		trace_eventThreadPriority(proc_getTid(thread), priority);
+	}
 }
 
 
@@ -1089,7 +1092,6 @@ int proc_threadPriority(thread_t *t, int val, int *res)
 	}
 
 	priorityBase = (int)t->priorityBase;
-	priority = t->priority;
 
 	if (reschedule != 0) {
 		(void)hal_cpuReschedule(&threads_common.spinlock, &sc);
@@ -1101,8 +1103,6 @@ int proc_threadPriority(thread_t *t, int val, int *res)
 	if (res != NULL) {
 		*res = priorityBase;
 	}
-
-	trace_eventThreadPriority(proc_getTid(t), priority);
 
 	return EOK;
 }
