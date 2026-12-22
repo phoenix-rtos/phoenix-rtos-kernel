@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <board_config.h>
+
 #include "hal/exceptions.h"
 #include "hal/cpu.h"
 #include "hal/console.h"
