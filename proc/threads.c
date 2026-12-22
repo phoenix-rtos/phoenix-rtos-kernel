@@ -869,6 +869,14 @@ int proc_threadCreate(process_t *process, startFn_t start, int *id, priority_t p
 		return -EINVAL;
 	}
 
+	creator = proc_current();
+	if ((process != NULL) && (creator != NULL) &&
+			(creator->process == process) &&
+			(proc_vforkParent(creator) != NULL)) {
+		/* New thread could outlive vforked child borrowed address space */
+		return -EPERM;
+	}
+
 	t = vm_kmalloc(sizeof(thread_t));
 	if (t == NULL) {
 		return -ENOMEM;
@@ -940,7 +948,6 @@ int proc_threadCreate(process_t *process, startFn_t start, int *id, priority_t p
 		hal_cpuSetCtxGot(t->context, process->got);
 		hal_spinlockSet(&threads_common.spinlock, &sc);
 
-		creator = _proc_current();
 		if ((creator != NULL) && (creator->process == process) && (creator->exit != 0U)) {
 			t->exit = creator->exit;
 		}
