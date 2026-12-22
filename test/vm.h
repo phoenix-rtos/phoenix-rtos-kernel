@@ -29,7 +29,7 @@ void test_vm_alloc(void);
 void test_vm_mmap(void);
 
 
-void test_vm_zalloc(void);
+void test_vm_zoneAlloc(void);
 
 
 void test_vm_kmalloc(void);

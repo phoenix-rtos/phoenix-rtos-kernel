@@ -61,7 +61,7 @@ static void *_kmalloc_alloc(u8 hdridx, u8 idx)
 	void *b;
 	vm_zone_t *z = kmalloc_common.sizes[idx];
 
-	b = _vm_zalloc(z, NULL);
+	b = _vm_zoneAlloc(z, NULL);
 	if (b != NULL) {
 		kmalloc_common.allocsz += (1UL << idx);
 
@@ -95,7 +95,7 @@ static vm_zone_t *_kmalloc_free(u8 hdridx, void *p)
 		return NULL;
 	}
 
-	_vm_zfree(z, p);
+	_vm_zoneFree(z, p);
 	kmalloc_common.allocsz -= z->blocksz;
 
 	idx = (u8)hal_cpuGetLastBit(z->blocksz);

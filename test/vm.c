@@ -81,7 +81,7 @@ void test_vm_mmap(void)
 }
 
 
-void test_vm_zalloc(void)
+void test_vm_zoneAlloc(void)
 {
 	vm_zone_t zone;
 	void *b;
@@ -91,7 +91,8 @@ void test_vm_zalloc(void)
 	_vm_zoneCreate(&zone, 128, 1024);
 
 	for (;;) {
-		if ((b = _vm_zalloc(&zone, NULL)) == NULL) {
+		b = _vm_zoneAlloc(&zone, NULL);
+		if (b == NULL) {
 			break;
 		}
 

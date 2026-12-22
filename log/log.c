@@ -211,12 +211,10 @@ static int log_readerAdd(pid_t pid, unsigned int nonblocking)
 		return -EINVAL;
 	}
 
-	r = vm_kmalloc(sizeof(log_reader_t));
+	r = vm_kzalloc(sizeof(log_reader_t));
 	if (r == NULL) {
 		return -ENOMEM;
 	}
-
-	hal_memset(r, 0, sizeof(log_reader_t));
 
 	r->nonblocking = nonblocking;
 	r->pid = pid;
