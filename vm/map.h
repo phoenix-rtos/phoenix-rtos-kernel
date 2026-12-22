@@ -125,17 +125,17 @@ void vm_mapinfo(meminfo_t *info);
 vm_map_t *vm_getSharedMap(int map);
 
 
-int vm_mapBelongs(const struct _process_t *proc, const void *ptr, size_t size);
+int vm_mapBelongs(const struct _process_t *proc, const void *ptr, size_t size, vm_prot_t prot);
 
 
-static inline int vm_mapBelongsObjects(const struct _process_t *proc, const void *ptr, size_t nObjs, size_t objSize)
+static inline int vm_mapBelongsObjects(const struct _process_t *proc, const void *ptr, size_t nObjs, size_t objSize, vm_prot_t prot)
 {
 	size_t bytes;
 	if (__builtin_mul_overflow(nObjs, objSize, &bytes)) {
 		return -1;
 	}
 
-	return vm_mapBelongs(proc, ptr, bytes);
+	return vm_mapBelongs(proc, ptr, bytes, prot);
 }
 
 
