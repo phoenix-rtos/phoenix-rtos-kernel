@@ -126,9 +126,10 @@ static inline u32 hal_cpuAtomicAdd(volatile u32 *dst, u32 v)
 	/* clang-format off */
 	__asm__ volatile (
 		"fence iorw, ow\n\t"
-		"amoadd.w.aq %0, %2, (%1)"
-		: "=r"(old), "+r"(dst)
+		"amoadd.w.aq %0, %2, %1"
+		: "=r"(old), "+A"(*dst)
 		: "r"(v)
+		: "memory"
 	);
 	/* clang-format on */
 	return old;
