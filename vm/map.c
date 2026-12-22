@@ -1684,7 +1684,7 @@ static int _map_mapsInit(vm_map_t *kmap, vm_object_t *kernel, void **bss, void *
 }
 
 
-int _map_init(vm_map_t *kmap, vm_object_t *kernel, void **bss, void **top)
+void _map_init(vm_map_t *kmap, vm_object_t *kernel, void **bss, void **top)
 {
 	int result;
 	unsigned int i;
@@ -1755,10 +1755,7 @@ int _map_init(vm_map_t *kmap, vm_object_t *kernel, void **bss, void **top)
 		i++;
 	}
 
-
 #ifdef EXC_PAGEFAULT
 	(void)hal_exceptionsSetHandler(EXC_PAGEFAULT, map_pageFault);
 #endif
-
-	return EOK;
 }
