@@ -375,6 +375,7 @@ hal_cpuInvalDataCacheAll:
 	/* 5.3.1 Cleaning and invalidating the caches */
 	mov x0, #0x0             /* x0 = Cache level */
 	msr csselr_el1, x0       /* 0x0 for L1 Dcache 0x2 for L2 Dcache. */
+	isb
 	mrs x4, ccsidr_el1       /* Read Cache Size ID. */
 	and x1, x4, #0x7
 	add x1, x1, #0x4         /* x1 = Cache Line Size. */
