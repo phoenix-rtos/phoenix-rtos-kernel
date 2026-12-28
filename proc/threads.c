@@ -1185,7 +1185,9 @@ __attribute__((noreturn)) void proc_threadEnd(void)
 
 static void _proc_threadExit(thread_t *t)
 {
-	t->exit = THREAD_END;
+	if (t->exit < THREAD_END) {
+		t->exit = THREAD_END;
+	}
 	if (t->interruptible != 0U) {
 		_thread_interrupt(t);
 	}
