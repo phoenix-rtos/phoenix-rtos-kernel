@@ -287,7 +287,7 @@ int coredump_wait(coredump_general_t *info)
 		return -EINVAL;
 	}
 
-	if (vm_mapBelongs(caller, info, sizeof(*info)) < 0) {
+	if (vm_mapBelongs(caller, info, sizeof(*info), PROT_WRITE) < 0) {
 		return -EFAULT;
 	}
 
@@ -404,7 +404,7 @@ int coredump_info(int type, int id, void *buf, size_t size)
 		return -EINVAL;
 	}
 
-	if ((size != 0U) && (vm_mapBelongs(caller, buf, size) < 0)) {
+	if ((size != 0U) && (vm_mapBelongs(caller, buf, size, PROT_WRITE) < 0)) {
 		return -EFAULT;
 	}
 
@@ -498,7 +498,7 @@ static int _coredump_mapPages(process_t *crashed, process_t *server, const void 
 	(void)crashed;
 
 	/* Single address space - pass the memory directly if the server is allowed to access it */
-	if (pmap_isAllowed(server->pmapp, addr, len) != 0) {
+	if (pmap_isAllowed(server->pmapp, addr, len, (unsigned int)mAttrRead) != 0) {
 		*ptr = addr;
 		return EOK;
 	}
@@ -536,7 +536,7 @@ int coredump_map(const void *addr, size_t len, const void **ptr)
 		return -EINVAL;
 	}
 
-	if (vm_mapBelongs(caller, ptr, sizeof(*ptr)) < 0) {
+	if (vm_mapBelongs(caller, ptr, sizeof(*ptr), PROT_WRITE) < 0) {
 		return -EFAULT;
 	}
 
@@ -544,7 +544,7 @@ int coredump_map(const void *addr, size_t len, const void **ptr)
 
 	err = _coredump_currentlyDumped(&crashed);
 	if (err == EOK) {
-		if (vm_mapBelongs(crashed->process, addr, len) < 0) {
+		if (vm_mapBelongs(crashed->process, addr, len, PROT_READ) < 0) {
 			err = -EINVAL;
 		}
 		else {
