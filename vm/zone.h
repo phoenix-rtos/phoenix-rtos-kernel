@@ -40,10 +40,10 @@ int _vm_zoneCreate(vm_zone_t *zone, size_t blocksz, unsigned int blocks);
 int _vm_zoneDestroy(vm_zone_t *zone);
 
 
-void *_vm_zalloc(vm_zone_t *zone, addr_t *addr);
+void *_vm_zoneAlloc(vm_zone_t *zone, addr_t *addr);
 
 
-void _vm_zfree(vm_zone_t *zone, void *block);
+void _vm_zoneFree(vm_zone_t *zone, void *block);
 
 
 void _zone_init(vm_map_t *map, vm_object_t *kernel, void **bss, void **top);

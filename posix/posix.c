@@ -224,9 +224,7 @@ static int _posix_allocfd(process_info_t *p, int fd)
  */
 static int posix_newFile(process_info_t *p, int fd, open_file_t **fp)
 {
-	open_file_t *f;
-
-	f = vm_kmalloc(sizeof(open_file_t));
+	open_file_t *f = vm_kzalloc(sizeof(open_file_t));
 	if (f == NULL) {
 		return -ENOMEM;
 	}
@@ -240,7 +238,6 @@ static int posix_newFile(process_info_t *p, int fd, open_file_t **fp)
 		return -EMFILE;
 	}
 
-	hal_memset(f, 0, sizeof(open_file_t));
 	(void)proc_lockInit(&f->lock, &proc_lockAttrDefault, "posix.file");
 	f->refs = 1;
 	p->fds[fd].file = f;
@@ -422,7 +419,7 @@ int posix_clone(int ppid)
 		hal_memset(p->fds, 0, (size_t)p->fdsz * sizeof(fildes_t));
 
 		for (i = 0; i < 3; ++i) {
-			f = vm_kmalloc(sizeof(open_file_t));
+			f = vm_kzalloc(sizeof(open_file_t));
 			p->fds[i].file = f;
 			if (f == NULL) {
 				for (j = 0; j < i; j++) {
@@ -433,8 +430,6 @@ int posix_clone(int ppid)
 				vm_kfree(p);
 				return -ENOMEM;
 			}
-
-			hal_memset(f, 0, sizeof(open_file_t));
 
 			(void)proc_lockInit(&f->lock, &proc_lockAttrDefault, "posix.file");
 			f->refs = 1;
@@ -1112,23 +1107,20 @@ int posix_pipe(int fildes[2])
 		return res;
 	}
 
-	fo = vm_kmalloc(sizeof(open_file_t));
+	fo = vm_kzalloc(sizeof(open_file_t));
 	if (fo == NULL) {
 		(void)proc_destroy(oid.port, oid);
 		pinfo_put(p);
 		return -ENOMEM;
 	}
 
-	fi = vm_kmalloc(sizeof(open_file_t));
+	fi = vm_kzalloc(sizeof(open_file_t));
 	if (fi == NULL) {
 		vm_kfree(fo);
 		(void)proc_destroy(oid.port, oid);
 		pinfo_put(p);
 		return -ENOMEM;
 	}
-
-	hal_memset(fo, 0, sizeof(open_file_t));
-	hal_memset(fi, 0, sizeof(open_file_t));
 
 	(void)proc_lockSet(&p->lock);
 	/* FIXME: fildes is user memory, which can be modified by another thread */

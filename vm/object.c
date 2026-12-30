@@ -57,7 +57,7 @@ static int object_cmp(rbnode_t *n1, rbnode_t *n2)
 int vm_objectGet(vm_object_t **o, oid_t oid)
 {
 	vm_object_t t, *no = NULL;
-	size_t i, n, sz;
+	size_t n, sz;
 	off_t szOff;
 	int err = -ENOMEM;
 
@@ -77,7 +77,7 @@ int vm_objectGet(vm_object_t **o, oid_t oid)
 		}
 		else if (!__builtin_add_overflow(szOff, 0U, &sz)) { /* Ensure `szOff` value fits into `sz` without overflow */
 			n = num_pages(sz);
-			no = (vm_object_t *)vm_kmallocObjects(n, sizeof(page_t *), sizeof(vm_object_t));
+			no = (vm_object_t *)vm_kzallocObjects(n, sizeof(page_t *), sizeof(vm_object_t));
 		}
 		else {
 			/* No action required */
@@ -98,10 +98,6 @@ int vm_objectGet(vm_object_t **o, oid_t oid)
 
 			(*o)->size = sz;
 			(*o)->refs = 0;
-
-			for (i = 0; i < n; ++i) {
-				(*o)->pages[i] = NULL;
-			}
 
 			(void)lib_rbInsert(&object_common.tree, &(*o)->linkage);
 		}
