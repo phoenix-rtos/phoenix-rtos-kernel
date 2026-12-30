@@ -1,0 +1,19 @@
+vm/object.c
+  s_c3daa6f074f868::t_acb3168236e3ad 187
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9e6b7146b9711551fa36618cb9d1d67e31569711",
+  "prompts": {},
+  "sessions": {
+    "s_c3daa6f074f868": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8ac08a4e-2ba9-45a6-9183-96035fb5a559",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Marek Białowąs <marek.bialowas@phoenix-rtos.com>"
+    }
+  }
+}
