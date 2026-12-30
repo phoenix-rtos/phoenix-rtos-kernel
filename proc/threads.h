@@ -30,6 +30,9 @@
 #define LIB_ASSERT_THREADS(condition, fmt, ...)
 #endif
 
+#define STACK_CANARY_SIZE 16U
+#define MIN_SIZE_USTACK   (PLATFORM_MIN_USTACK + STACK_CANARY_SIZE)
+
 #ifndef NPRIOS
 #define NPRIOS 64U
 #endif

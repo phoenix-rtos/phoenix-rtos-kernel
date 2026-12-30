@@ -30,6 +30,8 @@
 #define SIZE_USTACK (8U * SIZE_PAGE)
 #endif
 
+#define PLATFORM_MIN_USTACK 64U
+
 #define HAL_TLS_VARIANT 2
 #define HAL_TLS_TCBSZ   0U
 #define HAL_TLS_ARM_M   0
