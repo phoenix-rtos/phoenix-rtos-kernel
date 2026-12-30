@@ -14,6 +14,8 @@ MAKEFLAGS += --no-print-directory
 
 include ../phoenix-rtos-build/Makefile.common
 
+REPO_LICENSE := BSD-3-Clause
+
 # TODO: The version should be provided entirely by the superrepo (p-r-project), but its
 #       versioning structure (tag placement on release branches) prevents using a simple
 #       `git describe`. Using this command on p-r-kernel is a working, yet transitional
@@ -74,6 +76,16 @@ endif
 OBJS := $(addprefix $(PREFIX_O), main.o syscalls.o syspage.o usrv.o)
 
 all: $(PREFIX_PROG_STRIPPED)phoenix-$(TARGET_FAMILY)-$(TARGET_SUBFAMILY).elf
+
+# SBOM metadata fragment
+NAME := phoenix-rtos-kernel
+SBOM_TYPE := kernel
+SBOM_ARTIFACTS := $(PREFIX_PROG_STRIPPED)phoenix-$(TARGET_FAMILY)-$(TARGET_SUBFAMILY).elf
+ifeq ($(TARGET_SUFF),aarch64)
+  LOCAL_SBOM := hal/aarch64/sbom.json
+endif
+include $(MAKES_PATH)/generate-sbom.mk
+all: $(SBOM_FRAG)
 
 ifneq ($(TARGET_FAMILY),host)
   include hal/Makefile

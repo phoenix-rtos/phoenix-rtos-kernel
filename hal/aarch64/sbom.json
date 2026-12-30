@@ -1,0 +1,35 @@
+{
+	"bomFormat": "CycloneDX",
+	"specVersion": "1.6",
+	"version": 1,
+	"components": [
+		{
+			"type": "library",
+			"bom-ref": "optimized-routines",
+			"name": "optimized-routines",
+			"purl": "pkg:github/arm-software/optimized-routines",
+			"description": "AArch64 memcpy",
+			"supplier": {
+				"name": "Arm Limited",
+				"url": [
+					"https://github.com/ARM-software/optimized-routines"
+				]
+			},
+			"licenses": [
+				{
+					"expression": "MIT OR Apache-2.0 WITH LLVM-exception"
+				}
+			],
+			"evidence": {
+				"occurrences": [
+					{
+						"location": "_memcpy.S"
+					}
+				]
+			},
+			"pedigree": {
+				"notes": "Code identical in releases v20.02 to v26.07."
+			}
+		}
+	]
+}
