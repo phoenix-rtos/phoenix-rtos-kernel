@@ -77,10 +77,8 @@ int _stm32_rccGetIPClk(unsigned int ipclk, unsigned int *setting_out);
 u32 _stm32_rccGetCPUClock(void);
 
 
-#if defined(__CPU_STM32N6)
 /* Sets CPU clock to the closest smaller supported frequency */
 int _stm32_rccSetCPUClock(u32 hz);
-#endif
 
 
 /* Get frequency of PER (common peripheral) clock in Hz.
@@ -148,14 +146,12 @@ int _stm32_extiSoftInterrupt(u32 line);
 int _stm32_extiSetGpioMux(int gpioDev, u8 pin);
 
 
-#if defined(__CPU_STM32N6)
 /* Set CPU voltage range to one of PCTL_CPUVOLT_* */
 int _stm32_pwrSetCPUVolt(u8 range);
 
 
 /* Returns CPU voltage range as PCTL_CPUVOLT_* */
 u8 _stm32_pwrGetCPUVolt(void);
-#endif
 
 
 void _stm32_wdgReload(void);
