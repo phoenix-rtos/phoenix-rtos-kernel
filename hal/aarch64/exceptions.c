@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <board_config.h>
+
 #include "hal/exceptions.h"
 #include "hal/spinlock.h"
 #include "hal/cpu.h"
@@ -291,6 +293,13 @@ int hal_exceptionsSetHandler(unsigned int n, excHandlerFn_t handler)
 {
 	int ret = 0;
 	spinlock_ctx_t sc;
+
+#ifdef KERNEL_REBOOT_ON_EXCEPTION
+	/* Let page fault handler check lazy mappings */
+	if (n != EXC_PAGEFAULT) {
+		return 0;
+	}
+#endif
 
 	hal_spinlockSet(&exceptions.lock, &sc);
 	if (n < N_EXCEPTIONS) {
