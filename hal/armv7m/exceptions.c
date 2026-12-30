@@ -238,7 +238,7 @@ static int hal_cpuGetExcUserCtx(const void *kstackTop, pmap_t *pmap, cpu_context
 	}
 #endif
 
-	if (((exc->psp & 0x3U) != 0U) || (pmap_isAllowed(pmap, (const void *)exc->psp, hwsz) == 0)) {
+	if (((exc->psp & 0x3U) != 0U) || (pmap_isAllowed(pmap, (const void *)exc->psp, hwsz, (unsigned int)mAttrRead) == 0)) {
 		/*
 		 * Frame not stacked (e.g. stacking fault on user stack overflow) - only the
 		 * registers saved by the ISR on the kstack are known, hwctx is left zeroed
