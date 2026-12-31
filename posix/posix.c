@@ -43,6 +43,8 @@
 #define POLL_INTERVAL 100000
 #define KILL_BATCH    16
 
+#define CREAT_ACCESS_FLAGS (O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_RDONLY | O_RDWR | O_WRONLY | O_NOFOLLOW | O_DIRECTORY)
+
 
 /* NOTE: socket/port ids are limited to 32-bits, hence possible downcast of oid.id from id_t to unsigned int */
 
@@ -121,7 +123,7 @@ int posix_fileDeref(open_file_t *f)
 	(void)proc_lockClear(&f->lock);
 
 	if (close != 0) {
-		if (f->type == ftUnixSocket) {
+		if (f->type == (u8)ftUnixSocket) {
 			err = usocket_close(f->sock);
 		}
 		else {
@@ -439,14 +441,12 @@ int posix_clone(int ppid)
 			(void)proc_lockInit(&f->lock, &proc_lockAttrDefault, "posix.file");
 			f->refs = 1;
 			f->offset = 0;
-			f->type = ftTty;
+			f->type = (u8)ftTty;
+			f->seekable = 0U;
+			f->status = (i == 0) ? O_RDONLY : O_WRONLY;
 			p->fds[i].flags = 0;
 			hal_memcpy(&f->oid, &console, sizeof(oid_t));
 		}
-
-		p->fds[0].file->status = O_RDONLY;
-		p->fds[1].file->status = O_WRONLY;
-		p->fds[2].file->status = O_WRONLY;
 
 		/* The first POSIX process is the leader of its own session and group */
 		p->pgid = p->process;
@@ -638,18 +638,14 @@ int posix_statvfs(const char *path, int fildes, struct statvfs *buf)
 }
 
 
-int posix_open(const char *filename, int oflag, u8 *ustack)
+int posix_open(const char *filename, unsigned int oflag, u8 *ustack)
 {
 	TRACE("open(%s, %d, %d)", filename, oflag);
-	oid_t ln, oid, dev, pipesrv;
+	oid_t ln, oid, dev;
 	int fd = 0, err = 0, created = 0;
 	process_info_t *p;
 	open_file_t *f;
 	mode_t mode;
-
-	if (proc_lookup("/dev/posix/pipes", NULL, &pipesrv) < 0) {
-		hal_memset(&pipesrv, 0xff, sizeof(oid_t));
-	}
 
 	p = pinfo_find(process_getPid(proc_current()->process));
 	if (p == NULL) {
@@ -665,12 +661,13 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 	}
 
 	do {
-		if (((unsigned int)oflag & O_CREAT) != 0U) {
+		if ((oflag & O_CREAT) != 0U) {
 			GETFROMSTACK(ustack, mode_t, mode, 2U);
+			mode &= ALLPERMS;
 
 			err = posix_create(filename, 1 /* otFile */, mode | S_IFREG, dev, &oid);
 			if (err == -EEXIST) {
-				if (((unsigned int)oflag & O_EXCL) != 0U) {
+				if ((oflag & O_EXCL) != 0U) {
 					break;
 				}
 
@@ -713,7 +710,53 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 			break;
 		}
 
-		err = proc_open(oid, (unsigned int)oflag);
+		err = proc_mode(ln, &mode);
+		if (err < 0) {
+			break;
+		}
+
+		switch (mode & S_IFMT) {
+			case S_IFIFO:
+				f->type = (u8)ftFifo;
+				break;
+
+			case S_IFBLK:
+				f->type = (u8)ftDevice;
+				break;
+
+			case S_IFCHR:
+				if (S_ISTTY(mode)) {
+					f->type = (u8)ftTty;
+				}
+				else {
+					f->type = (u8)ftDevice;
+				}
+				break;
+
+			case S_IFDIR:
+				f->type = (u8)ftDirectory;
+				break;
+
+			case S_IFLNK:
+				f->type = (u8)ftLink;
+				break;
+
+			/* parasoft-suppress-next-line MISRAC2012-RULE_16_1 MISRAC2012-RULE_16_3 "Intentional fall-through" */
+			case S_IFSOCK:
+				LIB_ASSERT(!S_ISSOCK(mode), "unix socket with port != USOCKET_PORT");
+				/* fall-through */
+			case S_IFREG:
+			default:
+				f->type = (u8)ftRegular;
+				break;
+		}
+
+		if ((oflag & O_DIRECTORY) != 0U && f->type != (u8)ftDirectory) {
+			err = -ENOTDIR;
+			break;
+		}
+
+		err = proc_open(oid, oflag);
 		if (err < 0) {
 			break;
 		}
@@ -724,29 +767,20 @@ int posix_open(const char *filename, int oflag, u8 *ustack)
 		else {
 			/* multiplexer, e.g. /dev/ptmx */
 			f->oid.port = oid.port;
-			f->oid.id = (unsigned int)err;
+			f->oid.id = (id_t)err;
 		}
 
 		hal_memcpy(&f->ln, &ln, sizeof(ln));
 
-		/* TODO: check for other types */
-		if (oid.port == pipesrv.port && proc_size(f->oid) < 0) {
-			/* FIXME: replace this hacky solution with proper device driver recognition */
-			f->type = ftPipe;
-		}
-		else {
-			f->type = ftRegular;
-		}
-
-		f->offset = 0;
-
-		if (((unsigned int)oflag & O_TRUNC) != 0U) {
+		if ((oflag & O_TRUNC) != 0U) {
 			(void)posix_truncate(&f->oid, 0);
 		}
 
-		f->status = (unsigned int)oflag & ~(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
+		f->offset = 0;
+		f->seekable = (S_ISSEEK(mode) || f->type == (u8)ftRegular) ? 1U : 0U;
+		f->status = oflag & ~CREAT_ACCESS_FLAGS;
 
-		posix_publishFile(p, fd, (unsigned int)oflag & O_CLOEXEC);
+		posix_publishFile(p, fd, oflag & O_CLOEXEC);
 		pinfo_put(p);
 
 		return fd;
@@ -823,7 +857,7 @@ ssize_t posix_read(int fildes, void *buf, size_t nbyte, off_t offset)
 		return -EBADF;
 	}
 
-	if (offset >= 0 && !F_SEEKABLE(f->type)) {
+	if (offset >= 0 && f->seekable == 0U) {
 		(void)posix_fileDeref(f);
 		return -ESPIPE;
 	}
@@ -836,7 +870,7 @@ ssize_t posix_read(int fildes, void *buf, size_t nbyte, off_t offset)
 	status = f->status;
 	(void)proc_lockClear(&f->lock);
 
-	if (f->type == ftUnixSocket) {
+	if (f->type == (u8)ftUnixSocket) {
 		/* read() of zero bytes returns zero - it must not block */
 		rcnt = (nbyte == 0U) ? 0 : usocket_recvfrom(f->sock, buf, nbyte, 0, NULL, NULL);
 	}
@@ -848,7 +882,7 @@ ssize_t posix_read(int fildes, void *buf, size_t nbyte, off_t offset)
 		rcnt = (ssize_t)nbyte;
 	}
 
-	if (rcnt > 0 && offset < 0 && F_SEEKABLE(f->type)) {
+	if (rcnt > 0 && offset < 0 && f->seekable != 0U) {
 		(void)proc_lockSet(&f->lock);
 		f->offset += rcnt;
 		(void)proc_lockClear(&f->lock);
@@ -888,7 +922,7 @@ ssize_t posix_write(int fildes, void *buf, size_t nbyte, off_t offset)
 		return -EBADF;
 	}
 
-	if (offset >= 0 && !F_SEEKABLE(f->type)) {
+	if (offset >= 0 && f->seekable == 0U) {
 		(void)posix_fileDeref(f);
 		return -ESPIPE;
 	}
@@ -905,13 +939,13 @@ ssize_t posix_write(int fildes, void *buf, size_t nbyte, off_t offset)
 	}
 	(void)proc_lockClear(&f->lock);
 
-	if (f->type == ftUnixSocket) {
+	if (f->type == (u8)ftUnixSocket) {
 		rcnt = usocket_sendto(f->sock, buf, nbyte, 0, NULL, 0);
 	}
 	else {
 		rcnt = proc_write(f->oid, &offs, buf, nbyte, status);
 
-		if (rcnt > 0 && offset < 0 && F_SEEKABLE(f->type)) {
+		if (rcnt > 0 && offset < 0 && f->seekable != 0U) {
 			(void)proc_lockSet(&f->lock);
 			/* only O_APPEND needs the offset reported by the server, raw devices don't report it */
 			f->offset = ((status & O_APPEND) != 0U) ? offs : (f->offset + rcnt);
@@ -919,7 +953,7 @@ ssize_t posix_write(int fildes, void *buf, size_t nbyte, off_t offset)
 		}
 	}
 
-	if ((rcnt == -EPIPE) && ((f->type == ftUnixSocket) || (f->type == ftPipe) || (f->type == ftFifo) || (f->type == ftInetSocket))) {
+	if ((rcnt == -EPIPE) && ((f->type == (u8)ftUnixSocket) || (f->type == (u8)ftPipe) || (f->type == (u8)ftFifo) || (f->type == (u8)ftInetSocket))) {
 		/*
 		 * NOTE: a UNIX socket reports EPIPE in two cases, and both raise SIGPIPE here:
 		 * the socket has been shut down for writing, whatever its type, or its peer
@@ -1156,16 +1190,18 @@ int posix_pipe(int fildes[2])
 	hal_memcpy(&fo->oid, &oid, sizeof(oid));
 	fo->refs = 1;
 	fo->offset = 0;
-	fo->type = ftPipe;
+	fo->type = (u8)ftPipe;
 	fo->status = O_RDONLY;
+	fo->seekable = 0U;
 
 	p->fds[fildes[1]].file = fi;
 	(void)proc_lockInit(&fi->lock, &proc_lockAttrDefault, "posix.file");
 	hal_memcpy(&fi->oid, &oid, sizeof(oid));
 	fi->refs = 1;
 	fi->offset = 0;
-	fi->type = ftPipe;
+	fi->type = (u8)ftPipe;
 	fi->status = O_WRONLY;
+	fi->seekable = 0U;
 
 	(void)proc_lockClear(&p->lock);
 	pinfo_put(p);
@@ -1360,7 +1396,7 @@ int posix_lseek(int fildes, off_t *offset, int whence)
 		return err;
 	}
 
-	if (!F_SEEKABLE(f->type)) {
+	if (f->seekable == 0U) {
 		(void)posix_fileDeref(f);
 		return -ESPIPE;
 	}
@@ -1396,7 +1432,7 @@ int posix_lseek(int fildes, off_t *offset, int whence)
 		err = -EINVAL;
 	}
 	else {
-		/* No action required */
+		LIB_ASSERT(err < 0, "a seekable file shall return its size");
 	}
 
 	(void)proc_lockClear(&f->lock);
@@ -1454,7 +1490,7 @@ int posix_fstat(int fd, struct stat *buf)
 	buf->st_ino = (ino_t)f->ln.id;
 	buf->st_rdev = (dev_t)f->oid.port;
 
-	if (f->type == ftRegular) {
+	if (f->type == (u8)ftRegular) {
 		msg.type = mtGetAttrAll;
 		hal_memcpy(&msg.oid, &f->oid, sizeof(oid_t));
 		msg.o.data = &attrs;
@@ -1537,20 +1573,30 @@ int posix_fstat(int fd, struct stat *buf)
 		} while (0);
 	}
 	else {
-		switch (f->type) {
-			case ftRegular:
+		switch ((int)f->type) {
+			case ftDirectory:
+				buf->st_mode = S_IFDIR;
 				break;
+
 			case ftPipe:
 			case ftFifo:
 				buf->st_mode = S_IFIFO;
 				break;
+
 			case ftInetSocket:
 			case ftUnixSocket:
 				buf->st_mode = S_IFSOCK;
 				break;
+
+			case ftDevice:
 			case ftTty:
 				buf->st_mode = S_IFCHR;
 				break;
+
+			case ftLink:
+				buf->st_mode = S_IFLNK;
+				break;
+
 			default:
 				buf->st_mode = 0;
 				break;
@@ -1688,11 +1734,11 @@ static int posix_fcntlSetFl(int fd, unsigned int val)
 	open_file_t *f;
 	int err;
 	/* Creation and access mode flags shall be ignored */
-	unsigned int ignorefl = O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_RDONLY | O_RDWR | O_WRONLY | O_NOFOLLOW;
+	const unsigned int ignorefl = CREAT_ACCESS_FLAGS;
 
 	err = posix_getOpenFile(fd, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_setfl(f->oid.port, val);
 				break;
@@ -1718,7 +1764,7 @@ static int posix_fcntlGetFl(int fd)
 
 	err = posix_getOpenFile(fd, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_getfl(f->oid.port);
 				break;
@@ -1925,6 +1971,7 @@ int posix_socket(int domain, int type, int protocol)
 				f->sock = sock;
 				f->oid.port = USOCKET_PORT;
 				f->oid.id = 0U;
+				f->seekable = 0U;
 			}
 			break;
 		case AF_INET:
@@ -1936,6 +1983,7 @@ int posix_socket(int domain, int type, int protocol)
 				f->type = ftInetSocket;
 				f->oid.port = (unsigned int)err;
 				f->oid.id = 0U;
+				f->seekable = 0U;
 			}
 			break;
 		default:
@@ -2001,6 +2049,8 @@ int posix_socketpair(int domain, int type, int protocol, int sv[2])
 		f[1]->oid.port = USOCKET_PORT;
 		f[0]->oid.id = 0U;
 		f[1]->oid.id = 0U;
+		f[0]->seekable = 0U;
+		f[1]->seekable = 0U;
 
 		cloexec = (unsigned int)type & SOCK_CLOEXEC;
 		(void)proc_lockSet(&p->lock);
@@ -2040,13 +2090,14 @@ int posix_accept4(int socket, struct sockaddr *address, socklen_t *address_len, 
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_accept4(f->oid.port, address, address_len, (unsigned int)flags);
 				if (err >= 0) {
 					nf->type = ftInetSocket;
 					nf->oid.port = (unsigned int)err;
 					nf->oid.id = 0U;
+					nf->seekable = 0U;
 				}
 				break;
 			case ftUnixSocket:
@@ -2056,6 +2107,7 @@ int posix_accept4(int socket, struct sockaddr *address, socklen_t *address_len, 
 					nf->sock = s;
 					nf->oid.port = USOCKET_PORT;
 					nf->oid.id = 0U;
+					nf->seekable = 0U;
 				}
 				break;
 			default:
@@ -2094,7 +2146,7 @@ int posix_bind(int socket, const struct sockaddr *address, socklen_t address_len
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_bind(f->oid.port, address, address_len);
 				break;
@@ -2122,7 +2174,7 @@ int posix_connect(int socket, const struct sockaddr *address, socklen_t address_
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_connect(f->oid.port, address, address_len);
 				break;
@@ -2182,7 +2234,7 @@ int posix_getpeername(int socket, struct sockaddr *address, socklen_t *address_l
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_getpeername(f->oid.port, address, address_len);
 				break;
@@ -2210,7 +2262,7 @@ int posix_getsockname(int socket, struct sockaddr *address, socklen_t *address_l
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_getsockname(f->oid.port, address, address_len);
 				break;
@@ -2238,7 +2290,7 @@ int posix_getsockopt(int socket, int level, int optname, void *optval, socklen_t
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_getsockopt(f->oid.port, level, optname, optval, optlen);
 				break;
@@ -2266,7 +2318,7 @@ int posix_listen(int socket, int backlog)
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_listen(f->oid.port, backlog);
 				break;
@@ -2294,7 +2346,7 @@ ssize_t posix_recvfrom(int socket, void *message, size_t length, int flags, stru
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_recvfrom(f->oid.port, message, length, (unsigned int)flags, src_addr, src_len);
 				break;
@@ -2322,7 +2374,7 @@ ssize_t posix_sendto(int socket, const void *message, size_t length, int flags, 
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_sendto(f->oid.port, message, length, (unsigned int)flags, dest_addr, dest_len);
 				break;
@@ -2354,7 +2406,7 @@ ssize_t posix_recvmsg(int socket, struct msghdr *msg, int flags)
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_recvmsg(f->oid.port, msg, (unsigned int)flags);
 				break;
@@ -2382,7 +2434,7 @@ ssize_t posix_sendmsg(int socket, const struct msghdr *msg, int flags)
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_sendmsg(f->oid.port, msg, (unsigned int)flags);
 				break;
@@ -2414,7 +2466,7 @@ int posix_shutdown(int socket, int how)
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_shutdown(f->oid.port, how);
 				break;
@@ -2455,7 +2507,7 @@ int posix_setsockopt(int socket, int level, int optname, const void *optval, soc
 
 	err = posix_getOpenFile(socket, &f);
 	if (err == 0) {
-		switch (f->type) {
+		switch ((int)f->type) {
 			case ftInetSocket:
 				err = inet_setsockopt(f->oid.port, level, optname, optval, optlen);
 				break;
@@ -2548,7 +2600,7 @@ static int do_poll_iteration(struct pollfd *fds, nfds_t nfds)
 			err = (int)POLLNVAL;
 		}
 		else {
-			if (f->type == ftUnixSocket) {
+			if (f->type == (u8)ftUnixSocket) {
 				err = usocket_poll(f->sock, events);
 			}
 			else {

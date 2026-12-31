@@ -13,6 +13,7 @@
 
 #include "hal/hal.h"
 #include "include/errno.h"
+#include "include/file.h"
 #include "lib/lib.h"
 #include "proc.h"
 
@@ -352,7 +353,7 @@ int proc_lookup(const char *name, oid_t *file, oid_t *dev)
 }
 
 
-int proc_open(oid_t oid, unsigned int mode)
+int proc_open(oid_t oid, unsigned int oflag)
 {
 	int err;
 	msg_t *msg = vm_kmalloc(sizeof(msg_t));
@@ -365,7 +366,7 @@ int proc_open(oid_t oid, unsigned int mode)
 
 	msg->type = mtOpen;
 	hal_memcpy(&msg->oid, &oid, sizeof(oid_t));
-	msg->i.openclose.flags = mode;
+	msg->i.openclose.flags = oflag;
 
 	err = proc_send(oid.port, msg);
 	if (err == 0) {
@@ -377,7 +378,7 @@ int proc_open(oid_t oid, unsigned int mode)
 }
 
 
-int proc_close(oid_t oid, unsigned int mode)
+int proc_close(oid_t oid, unsigned int oflag)
 {
 	int err;
 	msg_t *msg = vm_kmalloc(sizeof(msg_t));
@@ -390,7 +391,7 @@ int proc_close(oid_t oid, unsigned int mode)
 
 	msg->type = mtClose;
 	hal_memcpy(&msg->oid, &oid, sizeof(oid_t));
-	msg->i.openclose.flags = mode;
+	msg->i.openclose.flags = oflag;
 
 	err = proc_sendUninterruptible(oid.port, msg);
 
@@ -597,13 +598,40 @@ off_t proc_size(oid_t oid)
 
 	msg->type = mtGetAttr;
 	hal_memcpy(&msg->oid, &oid, sizeof(oid_t));
-	msg->i.attr.type = 3; /* atSize */
+	msg->i.attr.type = atSize;
 	err = proc_send(oid.port, msg);
 	if (err == EOK) {
 		err = msg->o.err;
 	}
 	if (err == EOK) {
 		err = (off_t)msg->o.attr.val;
+	}
+
+	vm_kfree(msg);
+	return err;
+}
+
+
+int proc_mode(oid_t oid, mode_t *mode)
+{
+	int err;
+	msg_t *msg = vm_kmalloc(sizeof(msg_t));
+
+	if (msg == NULL) {
+		return -ENOMEM;
+	}
+
+	hal_memset(msg, 0, sizeof(msg_t));
+
+	msg->type = mtGetAttr;
+	hal_memcpy(&msg->oid, &oid, sizeof(oid_t));
+	msg->i.attr.type = atMode;
+	err = proc_send(oid.port, msg);
+	if (err == EOK) {
+		err = msg->o.err;
+	}
+	if (err == EOK) {
+		*mode = (mode_t)msg->o.attr.val;
 	}
 
 	vm_kfree(msg);

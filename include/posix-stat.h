@@ -72,6 +72,13 @@
 #define DEFFILEMODE (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH) /* 0666 */
 
 
+#define S_IFSEEK 0x10000U /* Seekable file */
+#define S_IFTTY  0x20000U /* TTY */
+
+#define S_ISSEEK(m) (((m) & S_IFSEEK) == S_IFSEEK) /* Seekable file */
+#define S_ISTTY(m)  (((m) & S_IFTTY) == S_IFTTY)   /* TTY */
+
+
 struct stat {
 	dev_t st_dev;
 	ino_t st_ino;

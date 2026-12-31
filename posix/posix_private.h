@@ -28,7 +28,10 @@ enum { ftRegular,
 	ftFifo,
 	ftInetSocket,
 	ftUnixSocket,
-	ftTty };
+	ftTty,
+	ftLink,
+	ftDevice,
+	ftDirectory };
 
 
 /* FIXME: share with posixsrv */
@@ -37,18 +40,16 @@ enum { pxBufferedPipe,
 	pxPTY };
 
 
-#define F_SEEKABLE(type) ((type) == ftRegular)
-
-
 typedef struct {
+	off_t offset;
+	usocket_t *sock; /* ftUnixSocket: reference to the socket */
+	lock_t lock;
 	oid_t ln;
 	oid_t oid;
 	int refs;
-	off_t offset;
 	unsigned int status;
-	lock_t lock;
-	int type;
-	usocket_t *sock; /* ftUnixSocket: reference to the socket */
+	unsigned int seekable : 1;
+	unsigned int type : 7;
 } open_file_t;
 
 

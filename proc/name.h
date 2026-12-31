@@ -44,13 +44,16 @@ int proc_create(u32 port, int type, unsigned int mode, oid_t dev, oid_t dir, cha
 int proc_destroy(u32 port, oid_t dev);
 
 
-int proc_close(oid_t oid, unsigned int mode);
+int proc_close(oid_t oid, unsigned int oflag);
 
 
-int proc_open(oid_t oid, unsigned int mode);
+int proc_open(oid_t oid, unsigned int oflag);
 
 
 off_t proc_size(oid_t oid);
+
+
+int proc_mode(oid_t oid, mode_t *mode);
 
 
 int proc_write(oid_t oid, off_t *offs, void *buf, size_t sz, unsigned int mode);
