@@ -318,7 +318,7 @@ vm_object_t *vm_objectContiguous(size_t size)
 }
 
 
-int _object_init(vm_map_t *kmap, vm_object_t *kernel)
+void _object_init(vm_map_t *kmap, vm_object_t *kernel)
 {
 	vm_object_t *o;
 
@@ -336,6 +336,4 @@ int _object_init(vm_map_t *kmap, vm_object_t *kernel)
 	(void)lib_rbInsert(&object_common.tree, &kernel->linkage);
 
 	(void)vm_objectGet(&o, kernel->oid);
-
-	return EOK;
 }
